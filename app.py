@@ -26,9 +26,34 @@ except ImportError:
 
 
 app = Flask(__name__)
-CORS(app)
+
+# CORS restringido (auditoría 2026-12-07, hallazgo C2): solo el origen del
+# dashboard, configurable con DASHBOARD_ORIGINS (lista separada por comas).
+_dashboard_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "DASHBOARD_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+    ).split(",")
+    if origin.strip()
+]
+CORS(app, origins=_dashboard_origins)
 
 latest_scan: dict[str, Any] | None = None
+
+
+def _require_api_key() -> tuple[dict[str, Any], int] | None:
+    """Exige el token compartido (auditoría 2026-12-07, hallazgo C1).
+
+    El cliente debe enviar el encabezado ``X-ESP32-Key`` con el valor de
+    ``ESP32_API_KEY`` del ``.env``. Si el servidor no tiene clave
+    configurada, rechaza todo: fallar cerrado, nunca abierto.
+    Devuelve None si la clave es válida, o (cuerpo, código) si no lo es.
+    """
+    expected = os.getenv("ESP32_API_KEY", "").strip()
+    provided = request.headers.get("X-ESP32-Key", "").strip()
+    if not expected or provided != expected:
+        return jsonify({"ok": False, "error": "No autorizado"}), 401
+    return None
 
 
 class PersistenceError(RuntimeError):
@@ -134,6 +159,10 @@ def build_scan_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
                 "metadata": {"cantidad_redes": count, "fuente": "esp32"},
             })
 
+    # Estimación, no medición (auditoría 2026-12-07, hallazgo C3): estos
+    # valores se calculan a partir de la densidad de redes observada, no
+    # son medidas del aire ni salida de un modelo de IA. La "confianza"
+    # crece con la muestra observada y nunca se presenta como certeza.
     scan_summary = {
         "dispositivo": payload.get("device_id", "esp32-scanner"),
         "total_redes": total_networks,
@@ -146,9 +175,10 @@ def build_scan_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
     }
     prediction = {
         "canal_predicho": recommended_channel,
-        "confianza": 0.89,
+        "confianza": round(min(0.95, 0.50 + total_networks * 0.02), 2),
         "score_espectral": round(max(10.0, 100.0 - saturation), 2),
-        "detalle": "Predicción de canal óptimo basada en densidad espectral de la observación actual.",
+        "tipo": "estimacion",
+        "detalle": "Estimación del canal óptimo basada en la densidad de redes de la observación actual. No es una medición del espectro ni una predicción de un modelo de IA.",
     }
     return {
         "scan_summary": scan_summary,
@@ -298,6 +328,9 @@ def health():
 @app.route("/api/esp_scan", methods=["POST"])
 def receive_scan():
     global latest_scan
+    unauthorized = _require_api_key()
+    if unauthorized is not None:
+        return unauthorized
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({"ok": False, "error": "JSON inválido"}), 400
@@ -316,6 +349,9 @@ def receive_scan():
 
 @app.route("/api/dashboard", methods=["GET"])
 def get_dashboard():
+    unauthorized = _require_api_key()
+    if unauthorized is not None:
+        return unauthorized
     return jsonify(latest_scan or _empty_dashboard())
 
 

@@ -24,6 +24,11 @@ const char* WIFI_PASSWORD = "TU_CONTRASENA";
 // Ejemplo: http://192.168.1.100:5000/api/scan
 const char* API_URL = "http://192.168.1.100:5000/api/scan";
 
+// Token compartido con el servidor Flask (ESP32_API_KEY en su .env).
+// Debe ser el mismo valor en ambos lados; sin él, Flask responde 401.
+// Nunca subas este archivo con la clave real a un repositorio público.
+const char* API_KEY = "CAMBIA_ESTA_CLAVE";
+
 const unsigned long SCAN_INTERVAL_MS = 30000UL;
 const uint16_t MAX_NETWORKS_TO_SEND = 50;
 const uint32_t HTTP_TIMEOUT_MS = 10000UL;
@@ -126,6 +131,7 @@ void sendScanToFlask() {
   http.begin(API_URL);
   http.addHeader("Content-Type", "application/json");
   http.addHeader("X-ESP32-Device", makeDeviceId());
+  http.addHeader("X-ESP32-Key", API_KEY);
 
   const int statusCode = http.POST(requestBody);
   if (statusCode > 0) {
