@@ -1,92 +1,133 @@
 import { z } from "zod";
-import { protectedProcedure, publicProcedure, router } from "../_core/trpc";
+import { TRPCError } from "@trpc/server";
+import { protectedProcedure, router } from "../_core/trpc";
 import {
-  getDashboardData,
-  getLastScan,
-  getChannels,
   getAlerts,
-  getPredictions,
-  getHistory,
-  getFutureAnomalies,
+  getChannels,
+  getDashboardData,
   getDetectedNetworks,
+  getHistory,
+  getLastScan,
+  getPredictions,
   hasData,
   healthCheck as checkFlaskHealth,
 } from "../_core/flaskClient";
 
+/**
+ * Mapeo de errores Flask → tRPC (C-E3).
+ *
+ * - Flask no responde (conexión rechazada, timeout, red): SERVICE_UNAVAILABLE.
+ * - Cualquier otro fallo (Flask respondió con error, clave rechazada 401/403,
+ *   respuesta con forma inesperada, error interno): INTERNAL_SERVER_ERROR.
+ *
+ * La comprobación es por estructura (`isConnectionError`) y no con
+ * `instanceof FlaskClientError`: en los tests el módulo `flaskClient` se
+ * sustituye por un mock que no exporta la clase, y `instanceof` contra un
+ * valor `undefined` lanzaría TypeError dentro del propio catch.
+ */
+function isFlaskConnectionError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { isConnectionError?: unknown }).isConnectionError === true
+  );
+}
+
+/**
+ * Helper único para las llamadas a Flask (C-E11): ejecuta `fn` y convierte
+ * cualquier fallo en `TRPCError`. Antes cada procedimiento tragaba el error
+ * con `catch → console.error → return null/[]` y la UI no distinguía "sin
+ * datos" de "Flask caído".
+ */
+async function withFlask<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof TRPCError) {
+      throw error;
+    }
+    console.error(`[WiFi] ${label}:`, error);
+    if (isFlaskConnectionError(error)) {
+      throw new TRPCError({
+        code: "SERVICE_UNAVAILABLE",
+        message: "El servicio Flask no responde. Revisa que esté en marcha.",
+        cause: error,
+      });
+    }
+    throw new TRPCError({
+      code: "INTERNAL_SERVER_ERROR",
+      message: `Error al obtener datos WiFi (${label}).`,
+      cause: error,
+    });
+  }
+}
+
+const TIME_RANGE_MS = {
+  "24h": 24 * 60 * 60 * 1000,
+  "7d": 7 * 24 * 60 * 60 * 1000,
+  "30d": 30 * 24 * 60 * 60 * 1000,
+} as const;
+
 export const wifiRouter = router({
   // Obtener último escaneo WiFi
-  getLastScan: protectedProcedure.query(async ({ ctx }) => {
-    try {
-      const scan = await getLastScan();
-      return scan || null;
-    } catch (error) {
-      console.error("[WiFi] Error fetching last scan:", error);
-      return null;
-    }
-  }),
+  getLastScan: protectedProcedure.query(async () =>
+    withFlask("último escaneo", getLastScan),
+  ),
 
-  // Obtener histórico de escaneos (últimas 24h, 7d, 30d)
+  // Obtener histórico de escaneos (últimas 24h, 7d, 30d).
+  // Flask (`GET /api/dashboard`) devuelve el histórico completo sin filtrar
+  // por rango, así que el filtro por `timeRange` se aplica aquí sobre el
+  // `timestamp` ISO de cada escaneo. Se mantiene el parámetro (en lugar de
+  // eliminarlo) porque `WiFiTrends.tsx` ya lo envía; los escaneos sin
+  // timestamp válido quedan fuera del rango pedido.
   getHistory: protectedProcedure
     .input(
       z.object({
         timeRange: z.enum(["24h", "7d", "30d"]).default("24h"),
-      })
+      }),
     )
-    .query(async ({ ctx, input }) => {
-      try {
+    .query(async ({ input }) =>
+      withFlask("histórico", async () => {
         const history = await getHistory();
-        return history || [];
-      } catch (error) {
-        console.error("[WiFi] Error fetching history:", error);
-        return [];
-      }
-    }),
+        const cutoff = Date.now() - TIME_RANGE_MS[input.timeRange];
+        return history.filter((item) => {
+          const timestamp = Date.parse(item.timestamp);
+          return Number.isFinite(timestamp) && timestamp >= cutoff;
+        });
+      }),
+    ),
 
   // Obtener análisis de canales del último escaneo
-  getChannels: protectedProcedure.query(async ({ ctx }) => {
-    try {
-      const channels = await getChannels();
-      return channels || [];
-    } catch (error) {
-      console.error("[WiFi] Error fetching channels:", error);
-      return [];
-    }
-  }),
+  getChannels: protectedProcedure.query(async () =>
+    withFlask("canales", getChannels),
+  ),
 
   // Obtener alertas recientes
   getAlerts: protectedProcedure
     .input(
       z.object({
         limit: z.number().default(50),
-      })
+      }),
     )
-    .query(async ({ ctx, input }) => {
-      try {
+    .query(async ({ input }) =>
+      withFlask("alertas", async () => {
         const alerts = await getAlerts();
-        return alerts?.slice(0, input.limit) || [];
-      } catch (error) {
-        console.error("[WiFi] Error fetching alerts:", error);
-        return [];
-      }
-    }),
+        return alerts.slice(0, input.limit);
+      }),
+    ),
 
   // Obtener predicción de IA
-  getPrediction: protectedProcedure.query(async ({ ctx }) => {
-    try {
-      const prediction = await getPredictions();
-      return prediction || null;
-    } catch (error) {
-      console.error("[WiFi] Error fetching prediction:", error);
-      return null;
-    }
-  }),
+  getPrediction: protectedProcedure.query(async () =>
+    withFlask("predicción", getPredictions),
+  ),
 
   // Obtener dashboard completo
-  getDashboard: protectedProcedure.query(async ({ ctx }) => {
-    try {
+  getDashboard: protectedProcedure.query(async () =>
+    withFlask("dashboard", async () => {
       const data = await getDashboardData();
 
-      if (!data || data.sin_datos) {
+      // `sin_datos` es un estado legítimo (aún no hay escaneos), no un error.
+      if (data.sin_datos) {
         return {
           ok: true,
           sin_datos: true,
@@ -104,40 +145,22 @@ export const wifiRouter = router({
         ok: true,
         sin_datos: false,
         ultimo_escaneo: data.ultimo_escaneo,
-        canales: data.canales || [],
-        redes: data.redes || [],
-        alertas: data.alertas || [],
+        canales: data.canales,
+        redes: data.redes,
+        alertas: data.alertas,
         prediccion: data.prediccion,
-        historico: data.historico || [],
-        anomalias_futuras: data.anomalias_futuras || [],
+        historico: data.historico,
+        anomalias_futuras: data.anomalias_futuras,
       };
-    } catch (error) {
-      console.error("[WiFi] Error fetching dashboard:", error);
-      return {
-        ok: false,
-        sin_datos: true,
-        ultimo_escaneo: null,
-        canales: [],
-        redes: [],
-        alertas: [],
-        prediccion: null,
-        historico: [],
-        anomalias_futuras: [],
-      };
-    }
-  }),
+    }),
+  ),
 
   // Obtener tendencias (últimos 7 días)
-  getTrends: protectedProcedure.query(async ({ ctx }) => {
-    try {
+  getTrends: protectedProcedure.query(async () =>
+    withFlask("tendencias", async () => {
       const history = await getHistory();
-
-      if (!history || history.length === 0) {
-        return [];
-      }
-
       // Agrupar por fecha y calcular promedios
-      const trends = history.map((item: any) => ({
+      return history.map((item) => ({
         timestamp: item.timestamp,
         saturacion_general: item.saturacion_general,
         ocupacion_espectral: item.ocupacion_espectral,
@@ -145,28 +168,21 @@ export const wifiRouter = router({
         total_redes: item.total_redes,
         tendencia_ia: item.tendencia_ia,
       }));
-
-      return trends;
-    } catch (error) {
-      console.error("[WiFi] Error fetching trends:", error);
-      return [];
-    }
-  }),
+    }),
+  ),
 
   // Obtener redes detectadas
-  getNetworks: protectedProcedure.query(async ({ ctx }) => {
-    try {
-      const networks = await getDetectedNetworks();
-      return networks || [];
-    } catch (error) {
-      console.error("[WiFi] Error fetching networks:", error);
-      return [];
-    }
-  }),
+  getNetworks: protectedProcedure.query(async () =>
+    withFlask("redes", getDetectedNetworks),
+  ),
 
-  // Health check
-  healthCheck: protectedProcedure.query(async ({ ctx }) => {
-    try {
+  // Health check. Es una sonda, no un dato: si Flask responde que no está
+  // conectado (o no responde y `healthCheck` lo reporta así), se devuelve el
+  // estado `{ ok: false, connected: false, hasData: false }` para que la UI
+  // muestre "servicio no disponible" en lugar de una tabla vacía. Solo un
+  // fallo inesperado del propio procedimiento se convierte en TRPCError.
+  healthCheck: protectedProcedure.query(async () =>
+    withFlask("health check", async () => {
       const health = await checkFlaskHealth();
       if (!health.ok || !health.connected) {
         return { ok: false, connected: false, hasData: false };
@@ -177,13 +193,6 @@ export const wifiRouter = router({
         connected: true,
         hasData: hasAnyData,
       };
-    } catch (error) {
-      console.error("[WiFi] Health check failed:", error);
-      return {
-        ok: false,
-        connected: false,
-        hasData: false,
-      };
-    }
-  }),
+    }),
+  ),
 });

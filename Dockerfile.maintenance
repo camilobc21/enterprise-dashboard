@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1
+# Enterprise Dashboard — imagen del servicio de mantenimiento (cron).
+#
+# Referenciado por docker-compose.yml (servicio `maintenance`). No sirve
+# tráfico: solo ejecuta, con cron, los dos trabajos programados de
+# operabilidad (auditoría final 2026-12-07, P1-5/A8/A9):
+#   - backup diario de MySQL (scripts/backup-mysql.sh, 03:00)
+#   - purga semanal de escaneos WiFi antiguos
+#     (scripts/purge-old-scans.py --apply, domingos 04:00)
+#
+# La purga de sesiones revocadas caducadas NO va aquí: la hace el propio
+# servidor Node cada 24 h (server/_core/sessionCleanup.ts).
+#
+# Herramientas: cliente MySQL (mysqldump para el backup), cron y PyMySQL
+# (para la purga). Sin secretos en la imagen: todas las credenciales
+# llegan por variables de entorno en runtime y el entrypoint las vuelca
+# al crontab generado al arrancar (ver scripts/maintenance-entrypoint.sh).
+# Los scripts se montan en /app/scripts (solo lectura) y los resultados
+# en /app/backups y /app/logs (ver docker-compose.yml).
+
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends default-mysql-client cron \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir pymysql
+
+WORKDIR /app
+
+COPY scripts/maintenance-entrypoint.sh /usr/local/bin/maintenance-entrypoint.sh
+RUN chmod +x /usr/local/bin/maintenance-entrypoint.sh
+
+ENTRYPOINT ["maintenance-entrypoint.sh"]

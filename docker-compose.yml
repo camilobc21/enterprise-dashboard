@@ -1,15 +1,39 @@
-version: '3.8'
+# Enterprise Dashboard — Docker Compose (desarrollo con Docker / despliegue VPS)
+#
+# Antes de arrancar: copia .env.example a .env y rellena TODAS las variables
+# marcadas como obligatorias. No hay contraseñas por defecto: si falta una
+# variable obligatoria, `docker compose config` / `up` falla con un mensaje
+# claro en lugar de arrancar con una contraseña insegura.
+#
+#   cp .env.example .env
+#   # edita .env: MYSQL_ROOT_PASSWORD, DB_PASSWORD, JWT_SECRET, ESP32_API_KEY
+#   docker compose up -d --build
+#   docker compose exec app npx drizzle-kit migrate   # migraciones
+#
+# Servicios:
+#   db    MySQL 8 (datos de Node y Flask)
+#   app   Node 22 (Express + tRPC + cliente Vite compilado)
+#   flask Flask (app.py: escaneos ESP32 -> MySQL, /api/dashboard para Node)
+#   redis Redis 7 (rate limiting compartido entre instancias; sin puerto
+#         publicado: solo lo ven los servicios de esta red)
+#   maintenance Trabajos programados con cron (auditoría final 2026-12-07,
+#         P1-5/A8/A9): backup diario de MySQL 03:00 y purga semanal de
+#         escaneos WiFi antiguos domingos 04:00. La purga de sesiones
+#         revocadas caducadas la hace el propio servidor Node cada 24 h
+#         (server/_core/sessionCleanup.ts), no este servicio.
+#   nginx (perfil "tls", opcional) reverse proxy HTTPS; solo arranca con
+#         certificados en ./certs:  docker compose --profile tls up -d
 
 services:
-  # MySQL Database
+  # MySQL 8
   db:
     image: mysql:8.0
     container_name: enterprise-dashboard-db
     environment:
-      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-root}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Falta MYSQL_ROOT_PASSWORD en .env (genera una contraseña larga y aleatoria)}
       MYSQL_DATABASE: ${DB_NAME:-enterprise_dashboard}
       MYSQL_USER: ${DB_USER:-dashboard}
-      MYSQL_PASSWORD: ${DB_PASSWORD:-dashboard}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Falta DB_PASSWORD en .env (contraseña del usuario MySQL de la app; distinta de la de root)}
     ports:
       - "3306:3306"
     volumes:
@@ -17,40 +41,158 @@ services:
     networks:
       - enterprise-network
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
-      timeout: 20s
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$$MYSQL_ROOT_PASSWORD"]
+      interval: 10s
+      timeout: 5s
       retries: 10
+    restart: unless-stopped
 
-  # Application
+  # Aplicación Node (Express + tRPC + React compilado)
   app:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        VITE_APP_ID: ${VITE_APP_ID:-}
+        VITE_OAUTH_PORTAL_URL: ${VITE_OAUTH_PORTAL_URL:-}
+        VITE_FRONTEND_FORGE_API_URL: ${VITE_FRONTEND_FORGE_API_URL:-}
+        VITE_FRONTEND_FORGE_API_KEY: ${VITE_FRONTEND_FORGE_API_KEY:-}
     container_name: enterprise-dashboard-app
     environment:
       NODE_ENV: ${NODE_ENV:-production}
-      DATABASE_URL: mysql://${DB_USER:-dashboard}:${DB_PASSWORD:-dashboard}@db:3306/${DB_NAME:-enterprise_dashboard}
-      JWT_SECRET: ${JWT_SECRET:-your-secret-key-change-in-production}
-      VITE_APP_ID: ${VITE_APP_ID}
-      OAUTH_SERVER_URL: ${OAUTH_SERVER_URL}
-      VITE_OAUTH_PORTAL_URL: ${VITE_OAUTH_PORTAL_URL}
-      BUILT_IN_FORGE_API_URL: ${BUILT_IN_FORGE_API_URL}
-      BUILT_IN_FORGE_API_KEY: ${BUILT_IN_FORGE_API_KEY}
-      VITE_FRONTEND_FORGE_API_URL: ${VITE_FRONTEND_FORGE_API_URL}
-      VITE_FRONTEND_FORGE_API_KEY: ${VITE_FRONTEND_FORGE_API_KEY}
+      PORT: 3000
+      DATABASE_URL: mysql://${DB_USER:-dashboard}:${DB_PASSWORD:?Falta DB_PASSWORD en .env}@db:3306/${DB_NAME:-enterprise_dashboard}
+      JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET en .env (secreto largo y aleatorio para firmar las sesiones)}
+      ESP32_API_KEY: ${ESP32_API_KEY:?Falta ESP32_API_KEY en .env (mismo valor que en Flask y en el .ino del ESP32)}
+      FLASK_API_URL: ${FLASK_API_URL:-http://flask:5000}
+      VITE_APP_ID: ${VITE_APP_ID:-}
+      OAUTH_SERVER_URL: ${OAUTH_SERVER_URL:-}
+      VITE_OAUTH_PORTAL_URL: ${VITE_OAUTH_PORTAL_URL:-}
+      BUILT_IN_FORGE_API_URL: ${BUILT_IN_FORGE_API_URL:-}
+      BUILT_IN_FORGE_API_KEY: ${BUILT_IN_FORGE_API_KEY:-}
+      VITE_FRONTEND_FORGE_API_URL: ${VITE_FRONTEND_FORGE_API_URL:-}
+      VITE_FRONTEND_FORGE_API_KEY: ${VITE_FRONTEND_FORGE_API_KEY:-}
+      LOCAL_STORAGE_DIR: ${LOCAL_STORAGE_DIR:-./local-storage}
+      LOCAL_NETWORK_DISCOVERY: ${LOCAL_NETWORK_DISCOVERY:-false}
+      LOCAL_NETWORK_ACTIVE_DISCOVERY: ${LOCAL_NETWORK_ACTIVE_DISCOVERY:-false}
+      # Redis para el rate limiting compartido (docs/rate-limiting.md):
+      # sin esta variable Node limita en memoria por proceso.
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     ports:
       - "3000:3000"
     depends_on:
       db:
         condition: service_healthy
+      flask:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     networks:
       - enterprise-network
     volumes:
       - ./logs:/app/logs
+      - local_storage:/app/local-storage
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
     restart: unless-stopped
 
-  # Optional: Nginx reverse proxy
+  # Backend Flask del módulo WiFi/ESP32 (app.py)
+  flask:
+    build:
+      context: .
+      dockerfile: Dockerfile.flask
+    container_name: enterprise-dashboard-flask
+    environment:
+      DATABASE_URL: mysql://${DB_USER:-dashboard}:${DB_PASSWORD:?Falta DB_PASSWORD en .env}@db:3306/${DB_NAME:-enterprise_dashboard}
+      ESP32_API_KEY: ${ESP32_API_KEY:?Falta ESP32_API_KEY en .env (mismo valor que en Node y en el .ino del ESP32)}
+      DASHBOARD_ORIGINS: ${DASHBOARD_ORIGINS:-http://localhost:3000}
+      WIFI_OWNER_EMAIL: ${WIFI_OWNER_EMAIL:-}
+      # Redis para el rate limiting de escaneos compartido (docs/rate-limiting.md).
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    ports:
+      # El ESP32 envía los escaneos a este puerto desde la LAN.
+      - "5000:5000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - enterprise-network
+    healthcheck:
+      # /api/health comprueba de verdad la conexión a MySQL (503 si falla).
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:5000/api/health', timeout=5).status==200 else 1)\""]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    restart: unless-stopped
+
+  # Redis 7 para el rate limiting compartido (docs/rate-limiting.md).
+  # Solo guarda contadores con TTL (ratelimit:* y scan-limit:*); no hay
+  # datos de usuario. Sin puerto publicado: solo accesible desde esta
+  # red de Docker. Sin contraseña: en esta red solo lo ven app y flask.
+  # Si se publica el puerto o se expone fuera, ponle contraseña con
+  # --requirepass y REDIS_URL=redis://:clave@redis:6379/0.
+  redis:
+    image: redis:7-alpine
+    container_name: enterprise-dashboard-redis
+    command: ["redis-server", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - enterprise-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Trabajos programados (backup + purga de escaneos). No sirve tráfico:
+  # solo ejecuta cron con los dos scripts de scripts/ (ver
+  # Dockerfile.maintenance y scripts/maintenance-entrypoint.sh).
+  #   03:00 todos los días  scripts/backup-mysql.sh (retención 7 días)
+  #   04:00 los domingos    scripts/purge-old-scans.py --apply (90 días)
+  # Los backups quedan en ./backups (montaje del host, para copiarlos
+  # fuera del servidor) y los logs en ./logs/backup.log y ./logs/purge.log.
+  # Sin este servicio, los scripts existen pero nada los ejecuta: es el
+  # cierre de P1-5/A8/A9 de la auditoría final 2026-12-07.
+  maintenance:
+    build:
+      context: .
+      dockerfile: Dockerfile.maintenance
+    container_name: enterprise-dashboard-maintenance
+    environment:
+      DATABASE_URL: mysql://${DB_USER:-dashboard}:${DB_PASSWORD:?Falta DB_PASSWORD en .env}@db:3306/${DB_NAME:-enterprise_dashboard}
+      MYSQL_HOST: db
+      MYSQL_PORT: 3306
+      MYSQL_USER: ${DB_USER:-dashboard}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Falta DB_PASSWORD en .env}
+      MYSQL_DATABASE: ${DB_NAME:-enterprise_dashboard}
+      BACKUP_DIR: /app/backups
+      RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+    volumes:
+      - ./scripts:/app/scripts:ro
+      - ./backups:/app/backups
+      - ./logs:/app/logs
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - enterprise-network
+    restart: unless-stopped
+
+  # Reverse proxy HTTPS (opcional). Requiere certificados TLS en ./certs/
+  # (cert.pem y key.pem) y solo arranca con el perfil "tls":
+  #   docker compose --profile tls up -d
+  # Sin certificados, no se levanta: nginx.conf exige ssl_certificate.
   nginx:
+    profiles: ["tls"]
     image: nginx:alpine
     container_name: enterprise-dashboard-nginx
     ports:
@@ -67,6 +209,9 @@ services:
 
 volumes:
   db_data:
+  redis_data:
+    driver: local
+  local_storage:
     driver: local
 
 networks:

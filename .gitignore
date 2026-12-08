@@ -2,6 +2,11 @@
 **/node_modules
 .pnpm-store/
 
+# Python bytecode (Flask app.py)
+__pycache__/
+*.py[cod]
+*$py.class
+
 # Build outputs
 dist/
 build/

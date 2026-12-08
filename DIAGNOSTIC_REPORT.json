@@ -1,48 +1,424 @@
 {
-  "errors": [
-    "Project config missing VITE_APP_ID",
-    "Project config missing DATABASE_URL",
-    "Project config missing OWNER_OPEN_ID",
-    "Project config missing VITE_APP_TITLE",
-    "Dependency vite is NOT installed",
-    "Dev Server: Found 1300 error(s) in logs",
-    "Browser console has 26 error(s)"
+  "meta": {
+    "reportVersion": 2,
+    "generatedAt": "2026-12-08T08:08:17.420Z",
+    "generator": "scripts/generate-diagnostic-report.mjs",
+    "repository": "camilobc21/enterprise-dashboard",
+    "branch": "fix/auditoria-criticos",
+    "commit": "c8aab86",
+    "nodeVersion": "v24.22.1",
+    "note": "v1 (July 2026) counted Manus-era logs that no longer exist and double-counted log lines; its 1300 server errors / 26 console errors are NOT comparable to this report. See notVerified for what this static run cannot measure."
+  },
+  "errors": [],
+  "warnings": [
+    "env:DATABASE_URL: NOT set in this environment (server/_core/env.ts will exit 1 at startup without it; set it from .env.example — value not shown)",
+    "env:JWT_SECRET: NOT set in this environment (server/_core/env.ts will exit 1 at startup without it; set it from .env.example — value not shown)",
+    "env:ESP32_API_KEY: NOT set in this environment (server/_core/env.ts will exit 1 at startup without it; set it from .env.example — value not shown)",
+    "env:FLASK_API_URL: NOT set in this environment (server/_core/env.ts will exit 1 at startup without it; set it from .env.example — value not shown)",
+    "env:ADMIN_EMAIL: NOT set in this environment (server/_core/env.ts will exit 1 at startup without it; set it from .env.example — value not shown)",
+    "lint:eslint: eslint: 0 errors, 106 warning(s) — warnings are not failures, but they are real code-smell debt (exit 0, 7277 ms)\n... (141 more lines)\n   57:33  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any\n   60:34  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any\n  233:24  warning  'ctx' is defined but never used           @typescript-eslint/no-unused-vars\n  259:24  warning  'ctx' is defined but never used           @typescript-eslint/no-unused-vars\n  290:24  warning  'ctx' is defined but never used           @typescript-eslint/no-unused-vars\n  337:24  warning  'ctx' is defined but never used           @typescript-eslint/no-unused-vars\n  362:24  warning  'ctx' is defined but never used           @typescript-eslint/no-unused-vars\n\n/home/hatch/workspace/backups/enterprise-dashboard-2026-12-07/server/routers/auth.test.ts\n  59:10  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any\n  75:10  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any\n\n/home/hatch/workspace/backups/enterprise-dashboard-2026-12-07/server/routers/documents.ts\n  147:9  warning  Unexpected control character(s) in regular expression: \\x00, \\x1f  no-control-regex\n\n/home/hatch/workspace/backups/enterprise-dashboard-2026-12-07/server/routers/export.ts\n  3:23  warning  'PDFPage' is defined but never used  @typescript-eslint/no-unused-vars\n\n/home/hatch/workspace/backups/enterprise-dashboard-2026-12-07/server/routers/privacy.test.ts\n  143:10  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any\n\n/home/hatch/workspace/backups/enterprise-dashboard-2026-12-07/server/storage.ts\n  72:27  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any\n\n✖ 106 problems (0 errors, 106 warnings)",
+    "build:vite: vite build succeeded, but a chunk exceeds the 500 kB recommended limit (warning, not an error) (exit 0, 29221 ms)\n... (380 more lines)\n../dist/public/assets/asciidoc-Dv7Oe6Be.js                        131.51 kB │ gzip:   9.34 kB\n../dist/public/assets/mdx-Cmh6b_Ma.js                             136.11 kB │ gzip:  23.35 kB\n../dist/public/assets/architectureDiagram-VXUJARFQ-CNVlR9Az.js    148.64 kB │ gzip:  42.06 kB\n../dist/public/assets/objective-cpp-CLxacb5B.js                   171.97 kB │ gzip:  30.62 kB\n../dist/public/assets/javascript-wDzz0qaB.js                      174.83 kB │ gzip:  16.51 kB\n../dist/public/assets/tsx-COt5Ahok.js                             175.54 kB │ gzip:  16.51 kB\n../dist/public/assets/jsx-g9-lgVsj.js                             177.79 kB │ gzip:  16.61 kB\n../dist/public/assets/typescript-BPQ3VLAy.js                      181.08 kB │ gzip:  16.04 kB\n../dist/public/assets/angular-ts-BwZT4LLn.js                      183.82 kB │ gzip:  16.63 kB\n../dist/public/assets/vue-vine-_Ih-lPRR.js                        190.22 kB │ gzip:  18.07 kB\n../dist/public/assets/wolfram-lXgVvXCa.js                         262.39 kB │ gzip:  77.14 kB\n../dist/public/assets/treemap-KMMF4GRG-CvKixDiY.js                330.00 kB │ gzip:  80.44 kB\n../dist/public/assets/mermaid.core-qRQZZzp0.js                    431.85 kB │ gzip: 119.98 kB\n../dist/public/assets/cytoscape.esm-DtBltrT8.js                   442.41 kB │ gzip: 141.91 kB\n../dist/public/assets/wasm-CG6Dc4jp.js                            622.34 kB │ gzip: 230.29 kB\n../dist/public/assets/cpp-CofmeUqb.js                             626.08 kB │ gzip:  44.82 kB\n../dist/public/assets/emacs-lisp-C9XAeP06.js                      779.85 kB │ gzip: 196.03 kB\n../dist/public/assets/index-Bug7ZvZZ.js                         2,086.97 kB │ gzip: 599.85 kB\n✓ built in 28.27s\n\n\n(!) Some chunks are larger than 500 kB after minification. Consider:\n- Using dynamic import() to code-split the application\n- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks\n- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit."
   ],
-  "warnings": [],
-  "info": [
-    "Using remote database",
-    "  └─ [2026-07-01T15:53:15.589Z] code: 'ER_BAD_FIELD_ERROR',",
-    "  └─ [2026-07-01T15:54:03.042Z] code: 'ER_BAD_FIELD_ERROR',",
-    "  └─ [2026-07-01T15:55:06.804Z] code: 'ER_BAD_FIELD_ERROR',",
-    "  └─ [2026-07-03T15:43:25.483Z] {\"timestamp\":1783093404069,\"level\":\"DEBUG\",\"args\":[\"[vite] connected.\"],\"stack\":null}",
-    "  └─ [2026-07-03T15:50:41.640Z] {\"timestamp\":1783093840384,\"level\":\"LOG\",\"args\":[\"[Socket.io] Connected:\",\"x1p6LU9DQCcVN7iVAABZ\"],\"stack\":null}",
-    "  └─ [2026-07-03T15:53:53.471Z] {\"timestamp\":1783094031787,\"level\":\"LOG\",\"args\":[\"[Socket.io] Disconnected\"],\"stack\":null}",
-    "  └─ [2026-07-03T15:53:53.471Z] {\"timestamp\":1783094032069,\"level\":\"LOG\",\"args\":[\"[Socket.io] Connected:\",\"_p73cOjHmMoNtp09AAB2\"],\"stack\":null}",
-    "  └─ [2026-07-04T16:48:42.707Z] {\"timestamp\":1783183721403,\"level\":\"LOG\",\"args\":[\"[Socket.io] Connected:\",\"dblXjBJ9tWlolnYiAAAi\"],\"stack\":null}"
-  ],
+  "info": [],
   "passed": [
-    "package.json exists at /home/ubuntu/enterprise-dashboard/package.json",
-    "vite.config.ts exists at /home/ubuntu/enterprise-dashboard/vite.config.ts",
-    "Server entry point exists at /home/ubuntu/enterprise-dashboard/server/_core/index.ts",
-    "Client entry point exists at /home/ubuntu/enterprise-dashboard/client/src/App.tsx",
-    "Database schema exists at /home/ubuntu/enterprise-dashboard/drizzle/schema.ts",
-    "Environment variable VITE_APP_ID is set",
-    "Environment variable DATABASE_URL is set",
-    "Environment variable JWT_SECRET is set",
-    "Environment variable OAUTH_SERVER_URL is set",
-    "Environment variable OWNER_OPEN_ID is set",
-    "Environment variable NODE_ENV is set",
-    "package.json has \"dev\" script",
-    "package.json has \"build\" script",
-    "package.json has \"start\" script",
-    "package.json has \"test\" script",
-    "Dependency express is installed",
-    "Dependency @trpc/server is installed",
-    "Dependency react is installed",
-    "Dependency drizzle-orm is installed",
-    "DATABASE_URL has valid format",
-    "VITE_APP_ID configured: bbVRvWNukTPPfhTnBgtzvm",
-    "OAUTH_SERVER_URL configured: https://api.manus.im",
-    "No failed network requests"
-  ]
+    "structure:package.json: exists",
+    "structure:tsconfig.json: exists",
+    "structure:vite.config.ts: exists",
+    "structure:eslint.config.js: exists",
+    "structure:server/_core/index.ts: exists",
+    "structure:server/_core/env.ts: exists",
+    "structure:client/src/App.tsx: exists",
+    "structure:drizzle/schema.ts: exists",
+    "structure:app.py: exists",
+    "structure:requirements.txt: exists",
+    "structure:tests/test_flask_api.py: exists",
+    "structure:esp32_wifi_dashboard.ino: exists",
+    "structure:Dockerfile: exists",
+    "structure:Dockerfile.flask: exists",
+    "structure:docker-compose.yml: exists",
+    "structure:render.yaml: exists",
+    "structure:.env.example: exists",
+    "structure:docs/api.md: exists",
+    "structure:README.md: exists",
+    "package.json:script:dev: \"dev\" script exists",
+    "package.json:script:build: \"build\" script exists",
+    "package.json:script:start: \"start\" script exists",
+    "package.json:script:check: \"check\" script exists",
+    "package.json:script:lint: \"lint\" script exists",
+    "package.json:script:test: \"test\" script exists",
+    "package.json:script:seed: \"seed\" script exists",
+    "package.json:dep:express: express ^4.21.2 (dependencies or devDependencies)",
+    "package.json:dep:@trpc/server: @trpc/server ^11.6.0 (dependencies or devDependencies)",
+    "package.json:dep:react: react ^19.2.1 (dependencies or devDependencies)",
+    "package.json:dep:vite: vite ^7.1.7 (dependencies or devDependencies)",
+    "package.json:dep:vitest: vitest ^2.1.4 (dependencies or devDependencies)",
+    "package.json:dep:typescript: typescript 5.9.3 (dependencies or devDependencies)",
+    "package.json:dep:eslint: eslint ^9.28.0 (dependencies or devDependencies)",
+    "package.json:dep:drizzle-orm: drizzle-orm ^0.44.5 (dependencies or devDependencies)",
+    "package.json:dep:mysql2: mysql2 ^3.15.0 (dependencies or devDependencies)",
+    "package.json:dep:helmet: helmet ^8.3.0 (dependencies or devDependencies)",
+    "package.json:dep:pino: pino ^9.7.0 (dependencies or devDependencies)",
+    "env:.env.example: 24 variables documented in .env.example",
+    "migrations:files: 10 migration file(s) in drizzle/: 0000_loving_ink.sql, 0001_tiresome_warbound.sql, 0002_wide_vermin.sql, 0003_magenta_silk_fever.sql, 0004_purple_kylun.sql, 0005_left_gunslinger.sql, 0006_rich_naoko.sql, 0007_revoked_sessions.sql, 0008_bitter_mysterio.sql, 0009_multitenant.sql",
+    "migrations:journal-match: journal and files agree on 10 migration(s), latest 0009_multitenant",
+    "migrations:0007_revoked_sessions: migration 0007_revoked_sessions exists (required: login fails without the revoked_sessions table)",
+    "typecheck:tsc: tsc --noEmit: no type errors (exit 0, 9297 ms)",
+    "tests:vitest: vitest: 102 test(s) passed in 28 file(s) (exit 0, 14621 ms)",
+    "tests:flask: Flask tests: 11 test(s) passed (exit 0, 460 ms)"
+  ],
+  "notVerified": [
+    "package.json:vite-location: vite is a devDependency (correct: the v1 report wrongly flagged this as missing)",
+    "env:NODE_ENV: not set in this environment (optional; see .env.example)",
+    "env:PORT: not set in this environment (optional; see .env.example)",
+    "env:DASHBOARD_ORIGINS: not set in this environment (optional; see .env.example)",
+    "env:WIFI_OWNER_EMAIL: not set in this environment (optional; see .env.example)",
+    "env:legacy:VITE_APP_ID: legacy Manus-era variable (documented in .env.example, not set); still read by server/_core/env.ts but Manus OAuth no longer exists",
+    "env:legacy:OAUTH_SERVER_URL: legacy Manus-era variable (documented in .env.example, not set); still read by server/_core/env.ts but Manus OAuth no longer exists",
+    "env:legacy:OWNER_OPEN_ID: legacy Manus-era variable (documented in .env.example, not set); still read by server/_core/env.ts but Manus OAuth no longer exists",
+    "migrations:applied-to-live-db: Whether these migrations are applied to a real MySQL database was NOT checked: no live database is reachable from this static run. Verify with `pnpm db:push` / `drizzle-kit migrate` against the target database before deploying.",
+    "runtime:logs-absent: No .manus-logs/ (or any server/browser/network log) exists in this repo, so server errors and browser console errors CANNOT be counted from a static checkout.",
+    "runtime:server-errors: Server error count is NOT measurable here: no live server was started by this script. The v1 report claimed \"1300 server errors\" from July 2026 Manus logs (a double-counted figure); that number is stale and must not be carried forward as current.",
+    "runtime:console-errors: Browser console error count is NOT measurable here: no browser run was performed. The v1 report claimed \"26 console errors\" from July 2026; that number is stale and must not be carried forward as current. Verify by running the app and checking the browser console, or by adding Playwright/E2E tests.",
+    "runtime:network-errors: Failed network requests are NOT measurable here: no live server or browser run was performed.",
+    "runtime:docker-build: Docker build was NOT tested by this script (Docker is not assumed to be installed). Dockerfiles exist; verify with `docker build` on a machine with Docker.",
+    "runtime:esp32-firmware: esp32_wifi_dashboard.ino was NOT compiled here (no Arduino toolchain in this environment). Verify by compiling in Arduino IDE / PlatformIO and testing on hardware."
+  ],
+  "checks": [
+    {
+      "name": "structure:package.json",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:tsconfig.json",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:vite.config.ts",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:eslint.config.js",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:server/_core/index.ts",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:server/_core/env.ts",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:client/src/App.tsx",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:drizzle/schema.ts",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:app.py",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:requirements.txt",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:tests/test_flask_api.py",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:esp32_wifi_dashboard.ino",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:Dockerfile",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:Dockerfile.flask",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:docker-compose.yml",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:render.yaml",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:.env.example",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:docs/api.md",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "structure:README.md",
+      "status": "pass",
+      "detail": "exists"
+    },
+    {
+      "name": "package.json:script:dev",
+      "status": "pass",
+      "detail": "\"dev\" script exists"
+    },
+    {
+      "name": "package.json:script:build",
+      "status": "pass",
+      "detail": "\"build\" script exists"
+    },
+    {
+      "name": "package.json:script:start",
+      "status": "pass",
+      "detail": "\"start\" script exists"
+    },
+    {
+      "name": "package.json:script:check",
+      "status": "pass",
+      "detail": "\"check\" script exists"
+    },
+    {
+      "name": "package.json:script:lint",
+      "status": "pass",
+      "detail": "\"lint\" script exists"
+    },
+    {
+      "name": "package.json:script:test",
+      "status": "pass",
+      "detail": "\"test\" script exists"
+    },
+    {
+      "name": "package.json:script:seed",
+      "status": "pass",
+      "detail": "\"seed\" script exists"
+    },
+    {
+      "name": "package.json:dep:express",
+      "status": "pass",
+      "detail": "express ^4.21.2 (dependencies or devDependencies)"
+    },
+    {
+      "name": "package.json:dep:@trpc/server",
+      "status": "pass",
+      "detail": "@trpc/server ^11.6.0 (dependencies or devDependencies)"
+    },
+    {
+      "name": "package.json:dep:react",
+      "status": "pass",
+      "detail": "react ^19.2.1 (dependencies or devDependencies)"
+    },
+    {
+      "name": "package.json:dep:vite",
+      "status": "pass",
+      "detail": "vite ^7.1.7 (dependencies or devDependencies)"
+    },
+    {
+      "name": "package.json:dep:vitest",
+      "status": "pass",
+      "detail": "vitest ^2.1.4 (dependencies or devDependencies)"
+    },
+    {
+      "name": "package.json:dep:typescript",
+      "status": "pass",
+      "detail": "typescript 5.9.3 (dependencies or devDependencies)"
+    },
+    {
+      "name": "package.json:dep:eslint",
+      "status": "pass",
+      "detail": "eslint ^9.28.0 (dependencies or devDependencies)"
+    },
+    {
+      "name": "package.json:dep:drizzle-orm",
+      "status": "pass",
+      "detail": "drizzle-orm ^0.44.5 (dependencies or devDependencies)"
+    },
+    {
+      "name": "package.json:dep:mysql2",
+      "status": "pass",
+      "detail": "mysql2 ^3.15.0 (dependencies or devDependencies)"
+    },
+    {
+      "name": "package.json:dep:helmet",
+      "status": "pass",
+      "detail": "helmet ^8.3.0 (dependencies or devDependencies)"
+    },
+    {
+      "name": "package.json:dep:pino",
+      "status": "pass",
+      "detail": "pino ^9.7.0 (dependencies or devDependencies)"
+    },
+    {
+      "name": "package.json:vite-location",
+      "status": "info",
+      "detail": "vite is a devDependency (correct: the v1 report wrongly flagged this as missing)"
+    },
+    {
+      "name": "env:.env.example",
+      "status": "pass",
+      "detail": "24 variables documented in .env.example"
+    },
+    {
+      "name": "env:DATABASE_URL",
+      "status": "warning",
+      "detail": "NOT set in this environment (server/_core/env.ts will exit 1 at startup without it; set it from .env.example — value not shown)"
+    },
+    {
+      "name": "env:JWT_SECRET",
+      "status": "warning",
+      "detail": "NOT set in this environment (server/_core/env.ts will exit 1 at startup without it; set it from .env.example — value not shown)"
+    },
+    {
+      "name": "env:ESP32_API_KEY",
+      "status": "warning",
+      "detail": "NOT set in this environment (server/_core/env.ts will exit 1 at startup without it; set it from .env.example — value not shown)"
+    },
+    {
+      "name": "env:FLASK_API_URL",
+      "status": "warning",
+      "detail": "NOT set in this environment (server/_core/env.ts will exit 1 at startup without it; set it from .env.example — value not shown)"
+    },
+    {
+      "name": "env:ADMIN_EMAIL",
+      "status": "warning",
+      "detail": "NOT set in this environment (server/_core/env.ts will exit 1 at startup without it; set it from .env.example — value not shown)"
+    },
+    {
+      "name": "env:NODE_ENV",
+      "status": "info",
+      "detail": "not set in this environment (optional; see .env.example)"
+    },
+    {
+      "name": "env:PORT",
+      "status": "info",
+      "detail": "not set in this environment (optional; see .env.example)"
+    },
+    {
+      "name": "env:DASHBOARD_ORIGINS",
+      "status": "info",
+      "detail": "not set in this environment (optional; see .env.example)"
+    },
+    {
+      "name": "env:WIFI_OWNER_EMAIL",
+      "status": "info",
+      "detail": "not set in this environment (optional; see .env.example)"
+    },
+    {
+      "name": "env:legacy:VITE_APP_ID",
+      "status": "info",
+      "detail": "legacy Manus-era variable (documented in .env.example, not set); still read by server/_core/env.ts but Manus OAuth no longer exists"
+    },
+    {
+      "name": "env:legacy:OAUTH_SERVER_URL",
+      "status": "info",
+      "detail": "legacy Manus-era variable (documented in .env.example, not set); still read by server/_core/env.ts but Manus OAuth no longer exists"
+    },
+    {
+      "name": "env:legacy:OWNER_OPEN_ID",
+      "status": "info",
+      "detail": "legacy Manus-era variable (documented in .env.example, not set); still read by server/_core/env.ts but Manus OAuth no longer exists"
+    },
+    {
+      "name": "migrations:files",
+      "status": "pass",
+      "detail": "10 migration file(s) in drizzle/: 0000_loving_ink.sql, 0001_tiresome_warbound.sql, 0002_wide_vermin.sql, 0003_magenta_silk_fever.sql, 0004_purple_kylun.sql, 0005_left_gunslinger.sql, 0006_rich_naoko.sql, 0007_revoked_sessions.sql, 0008_bitter_mysterio.sql, 0009_multitenant.sql"
+    },
+    {
+      "name": "migrations:journal-match",
+      "status": "pass",
+      "detail": "journal and files agree on 10 migration(s), latest 0009_multitenant"
+    },
+    {
+      "name": "migrations:0007_revoked_sessions",
+      "status": "pass",
+      "detail": "migration 0007_revoked_sessions exists (required: login fails without the revoked_sessions table)"
+    },
+    {
+      "name": "migrations:applied-to-live-db",
+      "status": "notVerified",
+      "detail": "Whether these migrations are applied to a real MySQL database was NOT checked: no live database is reachable from this static run. Verify with `pnpm db:push` / `drizzle-kit migrate` against the target database before deploying."
+    },
+    {
+      "name": "typecheck:tsc",
+      "status": "pass",
+      "detail": "tsc --noEmit: no type errors (exit 0, 9297 ms)"
+    },
+    {
+      "name": "tests:vitest",
+      "status": "pass",
+      "detail": "vitest: 102 test(s) passed in 28 file(s) (exit 0, 14621 ms)"
+    },
+    {
+      "name": "tests:flask",
+      "status": "pass",
+      "detail": "Flask tests: 11 test(s) passed (exit 0, 460 ms)"
+    },
+    {
+      "name": "lint:eslint",
+      "status": "warning",
+      "detail": "eslint: 0 errors, 106 warning(s) — warnings are not failures, but they are real code-smell debt (exit 0, 7277 ms)\n... (141 more lines)\n   57:33  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any\n   60:34  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any\n  233:24  warning  'ctx' is defined but never used           @typescript-eslint/no-unused-vars\n  259:24  warning  'ctx' is defined but never used           @typescript-eslint/no-unused-vars\n  290:24  warning  'ctx' is defined but never used           @typescript-eslint/no-unused-vars\n  337:24  warning  'ctx' is defined but never used           @typescript-eslint/no-unused-vars\n  362:24  warning  'ctx' is defined but never used           @typescript-eslint/no-unused-vars\n\n/home/hatch/workspace/backups/enterprise-dashboard-2026-12-07/server/routers/auth.test.ts\n  59:10  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any\n  75:10  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any\n\n/home/hatch/workspace/backups/enterprise-dashboard-2026-12-07/server/routers/documents.ts\n  147:9  warning  Unexpected control character(s) in regular expression: \\x00, \\x1f  no-control-regex\n\n/home/hatch/workspace/backups/enterprise-dashboard-2026-12-07/server/routers/export.ts\n  3:23  warning  'PDFPage' is defined but never used  @typescript-eslint/no-unused-vars\n\n/home/hatch/workspace/backups/enterprise-dashboard-2026-12-07/server/routers/privacy.test.ts\n  143:10  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any\n\n/home/hatch/workspace/backups/enterprise-dashboard-2026-12-07/server/storage.ts\n  72:27  warning  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any\n\n✖ 106 problems (0 errors, 106 warnings)"
+    },
+    {
+      "name": "build:vite",
+      "status": "warning",
+      "detail": "vite build succeeded, but a chunk exceeds the 500 kB recommended limit (warning, not an error) (exit 0, 29221 ms)\n... (380 more lines)\n../dist/public/assets/asciidoc-Dv7Oe6Be.js                        131.51 kB │ gzip:   9.34 kB\n../dist/public/assets/mdx-Cmh6b_Ma.js                             136.11 kB │ gzip:  23.35 kB\n../dist/public/assets/architectureDiagram-VXUJARFQ-CNVlR9Az.js    148.64 kB │ gzip:  42.06 kB\n../dist/public/assets/objective-cpp-CLxacb5B.js                   171.97 kB │ gzip:  30.62 kB\n../dist/public/assets/javascript-wDzz0qaB.js                      174.83 kB │ gzip:  16.51 kB\n../dist/public/assets/tsx-COt5Ahok.js                             175.54 kB │ gzip:  16.51 kB\n../dist/public/assets/jsx-g9-lgVsj.js                             177.79 kB │ gzip:  16.61 kB\n../dist/public/assets/typescript-BPQ3VLAy.js                      181.08 kB │ gzip:  16.04 kB\n../dist/public/assets/angular-ts-BwZT4LLn.js                      183.82 kB │ gzip:  16.63 kB\n../dist/public/assets/vue-vine-_Ih-lPRR.js                        190.22 kB │ gzip:  18.07 kB\n../dist/public/assets/wolfram-lXgVvXCa.js                         262.39 kB │ gzip:  77.14 kB\n../dist/public/assets/treemap-KMMF4GRG-CvKixDiY.js                330.00 kB │ gzip:  80.44 kB\n../dist/public/assets/mermaid.core-qRQZZzp0.js                    431.85 kB │ gzip: 119.98 kB\n../dist/public/assets/cytoscape.esm-DtBltrT8.js                   442.41 kB │ gzip: 141.91 kB\n../dist/public/assets/wasm-CG6Dc4jp.js                            622.34 kB │ gzip: 230.29 kB\n../dist/public/assets/cpp-CofmeUqb.js                             626.08 kB │ gzip:  44.82 kB\n../dist/public/assets/emacs-lisp-C9XAeP06.js                      779.85 kB │ gzip: 196.03 kB\n../dist/public/assets/index-Bug7ZvZZ.js                         2,086.97 kB │ gzip: 599.85 kB\n✓ built in 28.27s\n\n\n(!) Some chunks are larger than 500 kB after minification. Consider:\n- Using dynamic import() to code-split the application\n- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks\n- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit."
+    },
+    {
+      "name": "runtime:logs-absent",
+      "status": "notVerified",
+      "detail": "No .manus-logs/ (or any server/browser/network log) exists in this repo, so server errors and browser console errors CANNOT be counted from a static checkout."
+    },
+    {
+      "name": "runtime:server-errors",
+      "status": "notVerified",
+      "detail": "Server error count is NOT measurable here: no live server was started by this script. The v1 report claimed \"1300 server errors\" from July 2026 Manus logs (a double-counted figure); that number is stale and must not be carried forward as current."
+    },
+    {
+      "name": "runtime:console-errors",
+      "status": "notVerified",
+      "detail": "Browser console error count is NOT measurable here: no browser run was performed. The v1 report claimed \"26 console errors\" from July 2026; that number is stale and must not be carried forward as current. Verify by running the app and checking the browser console, or by adding Playwright/E2E tests."
+    },
+    {
+      "name": "runtime:network-errors",
+      "status": "notVerified",
+      "detail": "Failed network requests are NOT measurable here: no live server or browser run was performed."
+    },
+    {
+      "name": "runtime:docker-build",
+      "status": "notVerified",
+      "detail": "Docker build was NOT tested by this script (Docker is not assumed to be installed). Dockerfiles exist; verify with `docker build` on a machine with Docker."
+    },
+    {
+      "name": "runtime:esp32-firmware",
+      "status": "notVerified",
+      "detail": "esp32_wifi_dashboard.ino was NOT compiled here (no Arduino toolchain in this environment). Verify by compiling in Arduino IDE / PlatformIO and testing on hardware."
+    }
+  ],
+  "summary": {
+    "passed": 44,
+    "warnings": 7,
+    "errors": 0,
+    "notVerified": 15
+  }
 }

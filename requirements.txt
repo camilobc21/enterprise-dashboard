@@ -2,3 +2,8 @@ Flask>=3.0,<4.0
 Flask-Cors>=4.0,<7.0
 PyMySQL>=1.1,<2.0
 python-dotenv>=1.0,<2.0
+# Opcional en tiempo de ejecución, pero instalado aquí: cliente Redis para
+# el rate limiting compartido de escaneos (app.py, _ScanRateLimiter).
+# Sin REDIS_URL, o si este paquete no está instalado, Flask sigue
+# funcionando con el limitador en memoria (un solo proceso).
+redis>=5.0,<7.0

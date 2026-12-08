@@ -12,6 +12,7 @@ import { exportRouter } from "./routers/export";
 import { alertsRouter } from "./routers/alerts";
 import { authRouter } from "./routers/auth";
 import { networkDevicesRouter } from "./routers/networkDevices";
+import { privacyRouter } from "./routers/privacy";
 
 export const appRouter = router({
     // if you need to use socket.io, read and register route in server/_core/index.ts, all api should start with '/api/' so that the gateway can route correctly
@@ -28,6 +29,7 @@ export const appRouter = router({
   export: exportRouter,
   alerts: alertsRouter,
   networkDevices: networkDevicesRouter,
+  privacy: privacyRouter,
 });
 
 export type AppRouter = typeof appRouter;

@@ -89,7 +89,7 @@ export default function WiFiNetworks() {
               <CardTitle className="text-sm font-medium">Total de Redes</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold">{dashboardQuery.data?.redes?.length || 0}</div>
+              <div className="text-2xl font-bold">{dashboardQuery.data ? dashboardQuery.data.redes.length : "—"}</div>
             </CardContent>
           </Card>
 
@@ -99,7 +99,9 @@ export default function WiFiNetworks() {
             </CardHeader>
             <CardContent>
               <div className="text-2xl font-bold">
-                {dashboardQuery.data?.redes?.filter((n: any) => n.encriptacion !== "OPEN").length || 0}
+                {dashboardQuery.data
+                  ? dashboardQuery.data.redes.filter((n: any) => n.encriptacion !== "OPEN").length
+                  : "—"}
               </div>
             </CardContent>
           </Card>
@@ -111,12 +113,11 @@ export default function WiFiNetworks() {
             <CardContent>
               <div className="text-2xl font-bold">
                 {dashboardQuery.data?.redes && dashboardQuery.data.redes.length > 0
-                  ? Math.round(
+                  ? `${Math.round(
                       dashboardQuery.data.redes.reduce((sum: number, n: any) => sum + n.rssi, 0) /
                         dashboardQuery.data.redes.length
-                    )
-                  : 0}{" "}
-                dBm
+                    )} dBm`
+                  : "—"}
               </div>
             </CardContent>
           </Card>

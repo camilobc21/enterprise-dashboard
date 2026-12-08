@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const dbMocks = vi.hoisted(() => ({
   getNetworkDevices: vi.fn(),
@@ -24,6 +24,7 @@ function makeUser(overrides: Partial<NonNullable<TrpcContext["user"]>> = {}) {
     passwordHash: "stored-hash",
     loginMethod: "email_password",
     role: "user" as const,
+    tenantId: 1,
     createdAt: new Date(),
     updatedAt: new Date(),
     lastSignedIn: new Date(),
@@ -39,15 +40,27 @@ function createContext(user = makeUser()): TrpcContext {
   };
 }
 
-describe("shared network device inventory", () => {
-  it("allows an authenticated standard user to view the shared project inventory", async () => {
-    const sharedDevices = [{ id: 7, ownerId: 1, macAddress: "AA:BB:CC:DD:EE:FF", status: "online", isTrusted: false }];
-    dbMocks.getNetworkDevices.mockResolvedValue(sharedDevices);
+beforeEach(() => vi.clearAllMocks());
+
+describe("tenant-scoped network device inventory", () => {
+  it("lists only the devices of the caller's tenant", async () => {
+    const tenantDevices = [{ id: 7, ownerId: 1, tenantId: 1, macAddress: "AA:BB:CC:DD:EE:FF", status: "online", isTrusted: false }];
+    dbMocks.getNetworkDevices.mockResolvedValue(tenantDevices);
 
     const caller = networkDevicesRouter.createCaller(createContext());
 
-    await expect(caller.list()).resolves.toEqual(sharedDevices);
-    expect(dbMocks.getNetworkDevices).toHaveBeenCalledWith();
+    await expect(caller.list()).resolves.toEqual(tenantDevices);
+    expect(dbMocks.getNetworkDevices).toHaveBeenCalledWith(1);
+  });
+
+  it("asks for a different tenant's inventory for a user of another tenant", async () => {
+    dbMocks.getNetworkDevices.mockResolvedValue([]);
+
+    const caller = networkDevicesRouter.createCaller(createContext(makeUser({ id: 9, tenantId: 2 })));
+
+    await expect(caller.list()).resolves.toEqual([]);
+    expect(dbMocks.getNetworkDevices).toHaveBeenCalledWith(2);
+    expect(dbMocks.getNetworkDevices).not.toHaveBeenCalledWith(1);
   });
 
   it("keeps the local network refresh restricted to administrators", async () => {
@@ -57,14 +70,23 @@ describe("shared network device inventory", () => {
     expect(arpMocks.collectLocalArpDevices).not.toHaveBeenCalled();
   });
 
-  it("allows an administrator to refresh shared observations", async () => {
+  it("allows an administrator to refresh observations of their own tenant", async () => {
     const devices = [{ ipAddress: "192.168.1.1", macAddress: "AA:BB:CC:DD:EE:FF" }];
     arpMocks.collectLocalArpDevices.mockResolvedValue(devices);
     dbMocks.upsertDetectedNetworkDevices.mockResolvedValue(1);
 
-    const caller = networkDevicesRouter.createCaller(createContext(makeUser({ role: "admin" })));
+    const caller = networkDevicesRouter.createCaller(createContext(makeUser({ role: "admin", tenantId: 2 })));
 
     await expect(caller.refreshLocalArp()).resolves.toMatchObject({ detected: 1 });
-    expect(dbMocks.upsertDetectedNetworkDevices).toHaveBeenCalledWith(1, devices);
+    expect(dbMocks.upsertDetectedNetworkDevices).toHaveBeenCalledWith(1, 2, devices);
+  });
+
+  it("scopes trust changes to the caller's tenant", async () => {
+    dbMocks.updateNetworkDeviceTrust.mockResolvedValue({ id: 7, tenantId: 1, isTrusted: true });
+    const caller = networkDevicesRouter.createCaller(createContext(makeUser({ role: "admin" })));
+
+    await caller.setTrusted({ id: 7, isTrusted: true });
+
+    expect(dbMocks.updateNetworkDeviceTrust).toHaveBeenCalledWith(7, 1, true);
   });
 });

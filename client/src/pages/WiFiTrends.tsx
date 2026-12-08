@@ -97,7 +97,7 @@ export default function WiFiTrends() {
             <TabsTrigger value="saturacion">Saturación</TabsTrigger>
             <TabsTrigger value="ocupacion">Ocupación</TabsTrigger>
             <TabsTrigger value="canales">Canales</TabsTrigger>
-            <TabsTrigger value="predicciones">Predicciones</TabsTrigger>
+            <TabsTrigger value="predicciones">Estimaciones</TabsTrigger>
             <TabsTrigger value="alertas">Alertas</TabsTrigger>
           </TabsList>
 
@@ -198,12 +198,12 @@ export default function WiFiTrends() {
             </Card>
           </TabsContent>
 
-          {/* TAB: PREDICCIONES */}
+          {/* TAB: ESTIMACIONES */}
           <TabsContent value="predicciones" className="space-y-4">
             <Card>
               <CardHeader>
-                <CardTitle>Predicciones de Tendencias</CardTitle>
-                <CardDescription>Proyección de saturación y anomalías futuras</CardDescription>
+                <CardTitle>Estimaciones de tendencias</CardTitle>
+                <CardDescription>Estimación de saturación y anomalías futuras a partir de los escaneos recientes (una fórmula, no un modelo de IA)</CardDescription>
               </CardHeader>
               <CardContent>
                 {predictionQuery.isLoading ? (
@@ -212,30 +212,30 @@ export default function WiFiTrends() {
                   <div className="space-y-4">
                     <div className="grid grid-cols-3 gap-4">
                       <div className="p-4 border rounded-lg bg-blue-50">
-                        <p className="text-sm text-muted-foreground">Saturación Predicha (24h)</p>
-                        <p className="text-2xl font-bold text-blue-600">{Math.round(predictions[0]?.saturacion_predicha || 0)}%</p>
+                        <p className="text-sm text-muted-foreground">Saturación estimada (24h)</p>
+                        <p className="text-2xl font-bold text-blue-600">{predictions[0]?.saturacion_predicha != null ? `${Math.round(predictions[0].saturacion_predicha)}%` : "—"}</p>
                         <p className="text-xs text-muted-foreground mt-1">Tendencia: {predictions[0]?.tendencia_ia > 0 ? "📈 Aumentando" : "📉 Disminuyendo"}</p>
                       </div>
                       <div className="p-4 border rounded-lg bg-amber-50">
-                        <p className="text-sm text-muted-foreground">Riesgo de Anomalía</p>
-                        <p className="text-2xl font-bold text-amber-600">{Math.round((predictions[0]?.riesgo_anomalia || 0) * 100)}%</p>
-                        <p className="text-xs text-muted-foreground mt-1">Probabilidad en 24h</p>
+                        <p className="text-sm text-muted-foreground">Riesgo de anomalía</p>
+                        <p className="text-2xl font-bold text-amber-600">{predictions[0]?.riesgo_anomalia != null ? `${Math.round(predictions[0].riesgo_anomalia * 100)}%` : "—"}</p>
+                        <p className="text-xs text-muted-foreground mt-1">Estimación para 24h</p>
                       </div>
                       <div className="p-4 border rounded-lg bg-green-50">
-                        <p className="text-sm text-muted-foreground">Canal Óptimo Predicho</p>
-                        <p className="text-2xl font-bold text-green-600">Canal {predictions[0]?.canal_optimo_predicho || 6}</p>
+                        <p className="text-sm text-muted-foreground">Canal óptimo estimado</p>
+                        <p className="text-2xl font-bold text-green-600">{predictions[0]?.canal_optimo_predicho != null ? `Canal ${predictions[0].canal_optimo_predicho}` : "—"}</p>
                         <p className="text-xs text-muted-foreground mt-1">Menor interferencia</p>
                       </div>
                     </div>
                     <div className="p-4 border rounded-lg bg-muted/50">
-                      <p className="text-sm font-semibold mb-2">Análisis Predictivo</p>
+                      <p className="text-sm font-semibold mb-2">Análisis de la estimación</p>
                       <p className="text-sm text-muted-foreground">{predictions[0]?.analisis_prediccion || "Analizando patrones de red..."}</p>
                     </div>
                   </div>
                 ) : (
                   <div className="text-center py-8 text-muted-foreground">
                     <TrendingDown className="h-8 w-8 mx-auto mb-2 opacity-50" />
-                    <p>Sin datos de predicción disponibles</p>
+                    <p>Sin datos de estimación disponibles</p>
                   </div>
                 )}
               </CardContent>
@@ -286,11 +286,10 @@ export default function WiFiTrends() {
             <CardContent>
               <div className="text-2xl font-bold">
                 {historicalData.length > 0
-                  ? (
+                  ? `${(
                       historicalData.reduce((sum, d) => sum + d.saturacion, 0) / historicalData.length
-                    ).toFixed(1)
-                  : "0"}
-                %
+                    ).toFixed(1)}%`
+                  : "—"}
               </div>
             </CardContent>
           </Card>
@@ -302,11 +301,10 @@ export default function WiFiTrends() {
             <CardContent>
               <div className="text-2xl font-bold">
                 {historicalData.length > 0
-                  ? (
+                  ? `${(
                       historicalData.reduce((sum, d) => sum + d.ocupacion, 0) / historicalData.length
-                    ).toFixed(1)
-                  : "0"}
-                %
+                    ).toFixed(1)}%`
+                  : "—"}
               </div>
             </CardContent>
           </Card>
@@ -318,11 +316,10 @@ export default function WiFiTrends() {
             <CardContent>
               <div className="text-2xl font-bold">
                 {historicalData.length > 0
-                  ? (
+                  ? `${(
                       historicalData.reduce((sum, d) => sum + d.perdida, 0) / historicalData.length
-                    ).toFixed(1)
-                  : "0"}
-                %
+                    ).toFixed(1)}%`
+                  : "—"}
               </div>
             </CardContent>
           </Card>
@@ -337,7 +334,7 @@ export default function WiFiTrends() {
                   ? (
                       historicalData.reduce((sum, d) => sum + d.redes, 0) / historicalData.length
                     ).toFixed(0)
-                  : "0"}
+                  : "—"}
               </div>
             </CardContent>
           </Card>

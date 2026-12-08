@@ -1,0 +1,31 @@
+# Excluir del contexto de build de Docker: secretos, dependencias locales,
+# artefactos de build, control de versiones y archivos del desarrollador.
+# Sin esto, un .env local podría copiarse a la imagen con COPY . .
+
+# Secretos y entorno (nunca en la imagen)
+.env
+.env.*
+!.env.example
+
+# Dependencias y artefactos (se instalan / generan dentro de la imagen)
+node_modules
+.pnpm-store
+dist
+build
+
+# Control de versiones y metadatos
+.git
+.gitignore
+
+# Desarrollo y sistema
+.vscode
+.idea
+*.log
+logs
+local-storage
+backups
+.DS_Store
+__pycache__
+*.pyc
+.pytest_cache
+.mypy_cache

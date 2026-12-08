@@ -39,26 +39,48 @@ cd enterprise-dashboard
 cp .env.example .env
 ```
 
-Edita `.env` con tus valores:
+Edita `.env` con tus valores. No hay contraseñas por defecto: si falta
+una variable obligatoria (`MYSQL_ROOT_PASSWORD`, `DB_PASSWORD`,
+`JWT_SECRET`, `ESP32_API_KEY`), `docker compose` falla con un mensaje
+claro en lugar de arrancar con una contraseña insegura.
 
 ```env
-DATABASE_URL=mysql://dashboard:dashboard@db:3306/enterprise_dashboard
-JWT_SECRET=tu-clave-secreta-muy-segura
+# MySQL (el host "db" es el servicio de docker-compose.yml)
+MYSQL_ROOT_PASSWORD=<contraseña-root-larga-y-aleatoria>
+DB_USER=dashboard
+DB_NAME=enterprise_dashboard
+DB_PASSWORD=<contraseña-distinta-de-la-de-root>
+DATABASE_URL=mysql://dashboard:<tu-contraseña>@db:3306/enterprise_dashboard
+JWT_SECRET=<secreto-largo-y-aleatorio>
+# Token compartido Node <-> Flask <-> ESP32 (mismo valor en los tres lados)
+ESP32_API_KEY=<clave-aleatoria-larga>
+FLASK_API_URL=http://flask:5000
+DASHBOARD_ORIGINS=http://localhost:3000
 VITE_APP_ID=tu-app-id
 OAUTH_SERVER_URL=https://api.manus.im
 VITE_OAUTH_PORTAL_URL=https://manus.im/login
 ```
 
+Ver `.env.example` para la lista completa de variables.
+
 ### 3. Construir e iniciar los contenedores
 
 ```bash
-docker-compose up -d
+docker compose up -d --build
+```
+
+Esto levanta MySQL (`db`), la app Node (`app`) y el backend Flask del
+módulo WiFi (`flask`). El reverse proxy nginx es opcional y solo arranca
+con certificados TLS en `./certs/` (ver "Configuración de Producción"):
+
+```bash
+docker compose --profile tls up -d
 ```
 
 ### 4. Ejecutar migraciones de base de datos
 
 ```bash
-docker-compose exec app pnpm db:push
+docker compose exec app npx drizzle-kit migrate
 ```
 
 ### 5. Acceder a la aplicación
@@ -194,14 +216,22 @@ Todos los endpoints están bajo `/api/trpc/` y utilizan tRPC.
 
 ### 1. Certificados SSL
 
-Coloca tus certificados en:
-- `/etc/nginx/certs/cert.pem`
-- `/etc/nginx/certs/key.pem`
+El servicio nginx es opcional (perfil `tls` de docker-compose.yml) y
+solo arranca si existen los certificados. Coloca tus certificados en:
+- `./certs/cert.pem`
+- `./certs/key.pem`
 
 O genera auto-firmados:
 
 ```bash
-openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 365 -nodes
+mkdir -p certs
+openssl req -x509 -newkey rsa:4096 -keyout certs/key.pem -out certs/cert.pem -days 365 -nodes
+```
+
+Y levanta el proxy con:
+
+```bash
+docker compose --profile tls up -d
 ```
 
 ### 2. Variables de entorno críticas
@@ -244,13 +274,19 @@ docker-compose logs -f nginx
 ### Backup de base de datos
 
 ```bash
-docker-compose exec db mysqldump -u dashboard -pdashboard enterprise_dashboard > backup.sql
+bash scripts/backup-mysql.sh
 ```
+
+El script hace `mysqldump` + gzip y conserva los últimos 7 días en
+`./backups/`. Lee las credenciales de las variables de entorno
+(`MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE`); ver
+el propio script para el uso con Docker Compose y la programación con cron.
 
 ### Restaurar base de datos
 
 ```bash
-docker-compose exec -T db mysql -u dashboard -pdashboard enterprise_dashboard < backup.sql
+gunzip -c backups/enterprise_dashboard-AAAA-MM-DD_HHMM.sql.gz \
+  | mysql -h 127.0.0.1 -u dashboard -p enterprise_dashboard
 ```
 
 ## Solución de Problemas
@@ -263,9 +299,9 @@ docker-compose exec -T db mysql -u dashboard -pdashboard enterprise_dashboard < 
 
 ### Errores de base de datos
 
-1. Verifica la conexión: `docker-compose exec db mysql -u dashboard -pdashboard`
-2. Ejecuta migraciones: `docker-compose exec app pnpm db:push`
-3. Reinicia el contenedor: `docker-compose restart db`
+1. Verifica la conexión: `docker compose exec db mysql -u dashboard -p`
+2. Ejecuta migraciones: `docker compose exec app npx drizzle-kit migrate`
+3. Reinicia el contenedor: `docker compose restart db`
 
 ### WebSocket no funciona
 

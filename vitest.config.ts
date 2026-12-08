@@ -15,5 +15,21 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["server/**/*.test.ts", "server/**/*.spec.ts"],
+    // Los tests de integración (MySQL/Flask reales) viven en su propia
+    // configuración: necesitan infraestructura y no deben correr en
+    // `pnpm test` (ver vitest.integration.config.ts).
+    exclude: ["server/integration/**", "node_modules/**"],
+    coverage: {
+      provider: "v8",
+      reporter: ["text", "html"],
+      reportsDirectory: "./coverage",
+      include: ["server/**/*.ts"],
+      exclude: [
+        "server/**/*.test.ts",
+        "server/integration/**",
+        "server/_core/vite.ts",
+        "server/_core/index.ts",
+      ],
+    },
   },
 });

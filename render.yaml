@@ -1,31 +1,169 @@
+# Enterprise Dashboard — Blueprint de Render (render.yaml)
+#
+# IMPORTANTE: Render NO ofrece MySQL gestionado (solo PostgreSQL), y el
+# código usa mysql2 / Drizzle MySQL: una base PostgreSQL de Render NO
+# funciona con este proyecto. Por eso este blueprint NO crea ninguna base
+# de datos en Render: DATABASE_URL debe apuntar a un MySQL externo
+# (p. ej. Aiven, PlanetScale, AWS RDS o tu propio MySQL) con el esquema
+# creado con `pnpm db:push`.
+#
+# El módulo WiFi/ESP32 necesita el servicio Flask: sin él, Node arranca
+# pero todas las páginas WiFi devuelven "sin datos" (el cliente Flask
+# reintenta y acaba en null/[]). Aquí el servicio Flask va incluido; si
+# no lo despliegas, pon FLASK_API_URL vacío o no configures ESP32_API_KEY
+# y asume que el módulo WiFi no funciona en Render.
+#
+# ESP32_API_KEY debe tener EL MISMO valor en los dos servicios y en el
+# firmware (.ino): Render genera uno para el servicio web; copia ese
+# mismo valor en el servicio Flask (variable sincronizada manualmente).
+#
+# Redis (OPCIONAL, de pago): el rate limiting funciona sin él (cada
+# servicio limita en memoria por proceso y avisa en el log). Si se
+# despliegan varias instancias del servicio web, el contador solo se
+# comparte con un Redis: descomenta el servicio Key Value de abajo y las
+# dos variables REDIS_URL. Ver docs/rate-limiting.md. Sin Redis, no
+# toques nada: REDIS_URL simplemente no se define.
+
 services:
+  # Aplicación Node (Express + tRPC + React compilado)
   - type: web
     name: enterprise-dashboard
     env: node
     plan: starter
-    buildCommand: pnpm install && pnpm build
+    buildCommand: pnpm install --frozen-lockfile && pnpm build
     startCommand: pnpm start
+    healthCheckPath: /
+    autoDeploy: false
     envVars:
       - key: NODE_ENV
         value: production
       - key: PORT
         value: 3000
+      # MySQL EXTERNO (Render no ofrece MySQL gestionado). Formato:
+      # mysql://usuario:contraseña@host:3306/enterprise_dashboard
       - key: DATABASE_URL
-        fromDatabase:
-          name: enterprise-db
-          property: connectionString
-    autoDeploy: false
-    healthCheckPath: /
-    routes:
-      - type: http
-        path: /
-        destination: /
-      - type: http
-        path: /api
-        destination: /api
+        sync: false
+      # Secreto para firmar las sesiones JWT (generado por Render).
+      - key: JWT_SECRET
+        generateValue: true
+      # URL pública del servicio Flask de este mismo blueprint.
+      # Ajústala tras crear el servicio flask (ver abajo).
+      - key: FLASK_API_URL
+        value: https://enterprise-dashboard-flask.onrender.com
+      # Token compartido Node <-> Flask <-> ESP32. Generado aquí; copia
+      # el MISMO valor en el servicio flask y en la constante API_KEY
+      # del archivo esp32_wifi_dashboard.ino.
+      - key: ESP32_API_KEY
+        generateValue: true
+      # Orígenes permitidos para el CORS de Flask (la URL pública del
+      # dashboard). Sin esto Flask rechaza las peticiones del navegador.
+      - key: DASHBOARD_ORIGINS
+        value: https://enterprise-dashboard.onrender.com
+      - key: VITE_APP_ID
+        sync: false
+      - key: OAUTH_SERVER_URL
+        sync: false
+      - key: VITE_OAUTH_PORTAL_URL
+        sync: false
+      - key: OWNER_OPEN_ID
+        sync: false
+      - key: BUILT_IN_FORGE_API_URL
+        sync: false
+      - key: BUILT_IN_FORGE_API_KEY
+        sync: false
+      - key: VITE_FRONTEND_FORGE_API_URL
+        sync: false
+      - key: VITE_FRONTEND_FORGE_API_KEY
+        sync: false
+      # OPCIONAL (solo si se descomenta el servicio Key Value de abajo):
+      # Redis compartido para el rate limiting entre instancias.
+      # - key: REDIS_URL
+      #   fromService:
+      #     type: keyvalue
+      #     name: enterprise-dashboard-redis
+      #     property: connectionString
 
-databases:
-  - name: enterprise-db
-    databaseName: enterprise_dashboard
-    user: postgres
+  # Backend Flask del módulo WiFi/ESP32 (app.py).
+  # Sin este servicio el módulo WiFi no funciona en Render (ver nota
+  # superior). El ESP32 debe apuntar a su URL pública para /api/scan.
+  - type: web
+    name: enterprise-dashboard-flask
+    env: python
     plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python app.py
+    healthCheckPath: /api/health
+    autoDeploy: false
+    envVars:
+      # MISMA base MySQL externa que el servicio Node.
+      - key: DATABASE_URL
+        sync: false
+      # MISMO valor que ESP32_API_KEY del servicio web (copiar a mano;
+      # Render no comparte valores generados entre servicios).
+      - key: ESP32_API_KEY
+        sync: false
+      - key: DASHBOARD_ORIGINS
+        value: https://enterprise-dashboard.onrender.com
+      # Opcional: correo del administrador propietario de los escaneos.
+      - key: WIFI_OWNER_EMAIL
+        sync: false
+      # OPCIONAL (solo si se descomenta el servicio Key Value de abajo):
+      # mismo Redis que el servicio web, para el rate limiting de escaneos.
+      # - key: REDIS_URL
+      #   fromService:
+      #     type: keyvalue
+      #     name: enterprise-dashboard-redis
+      #     property: connectionString
+
+# Sin bloque `databases:` a propósito: Render solo ofrece PostgreSQL y
+# este proyecto exige MySQL (mysql2 / Drizzle MySQL).
+
+  # Redis gestionado de Render (OPCIONAL, de pago, plan starter).
+  # Descomenta este bloque y las dos variables REDIS_URL de arriba para
+  # compartir el contador de rate limiting entre instancias. Sin él, Node
+  # y Flask limitan en memoria por proceso (suficiente con una sola
+  # instancia de cada servicio).
+  # - type: keyvalue
+  #   name: enterprise-dashboard-redis
+  #   plan: starter
+
+# Backups y purga programados en Render (auditoría final 2026-12-07,
+# P1-5/A8/A9; ver RENDER_DEPLOYMENT.md, Paso 8, y docs/backups-y-purga.md).
+# Descomentar para crearlos con el blueprint. Son Cron Jobs de pago y
+# necesitan las mismas credenciales MySQL que los servicios web. OJO: el
+# BACKUP_DIR de un Cron Job de Render es efímero y no se comparte con el
+# Web Service: el dump debe subirse a un almacenamiento externo (p. ej.
+# un bucket S3) o no sirve como copia de seguridad. La purga de sesiones
+# revocadas NO necesita Cron Job: corre dentro del servicio web Node.
+#
+#  # Backup diario de MySQL, 03:00 (retención 7 días).
+#  - type: cron
+#    name: enterprise-dashboard-backup
+#    env: docker
+#    dockerfilePath: ./Dockerfile.maintenance
+#    schedule: "0 3 * * *"
+#    envVars:
+#      - key: DATABASE_URL
+#        sync: false
+#      - key: MYSQL_HOST
+#        sync: false
+#      - key: MYSQL_USER
+#        sync: false
+#      - key: MYSQL_PASSWORD
+#        sync: false
+#      - key: MYSQL_DATABASE
+#        value: enterprise_dashboard
+#      - key: BACKUP_DIR
+#        value: /app/backups
+#      - key: RETENTION_DAYS
+#        value: "7"
+#
+#  # Purga semanal de escaneos WiFi antiguos, domingos 04:00 (90 días).
+#  - type: cron
+#    name: enterprise-dashboard-purge-scans
+#    env: docker
+#    dockerfilePath: ./Dockerfile.maintenance
+#    schedule: "0 4 * * 0"
+#    envVars:
+#      - key: DATABASE_URL
+#        sync: false

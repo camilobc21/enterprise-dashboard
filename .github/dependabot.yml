@@ -1,0 +1,13 @@
+# Dependabot — enterprise-dashboard (auditoría de ingeniería 2026-12-07, A1).
+# Actualizaciones semanales de dependencias npm; cada PR pasa por el
+# workflow de CI (.github/workflows/ci.yml) antes de poder mezclarse.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    labels:
+      - dependencies

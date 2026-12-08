@@ -1,5 +1,6 @@
 import { protectedProcedure, router } from "../_core/trpc";
 import { z } from "zod";
+import { TRPCError } from "@trpc/server";
 import { getDb } from "../db";
 import { notifications } from "../../drizzle/schema";
 import { eq, desc, and } from "drizzle-orm";
@@ -21,7 +22,7 @@ export const alertsRouter = router({
         const result = await db
           .select()
           .from(notifications)
-          .where(eq(notifications.userId, ctx.user!.id))
+          .where(and(eq(notifications.userId, ctx.user!.id), eq(notifications.tenantId, ctx.user!.tenantId)))
           .orderBy(desc(notifications.createdAt))
           .limit(input.limit);
 
@@ -41,7 +42,7 @@ export const alertsRouter = router({
       const result = await db
         .select()
         .from(notifications)
-        .where(and(eq(notifications.userId, ctx.user!.id), eq(notifications.isRead, false)))
+        .where(and(eq(notifications.userId, ctx.user!.id), eq(notifications.tenantId, ctx.user!.tenantId), eq(notifications.isRead, false)))
         .orderBy(desc(notifications.createdAt));
 
       return result;
@@ -51,7 +52,7 @@ export const alertsRouter = router({
     }
   }),
 
-  // Marcar alerta como leída
+  // Marcar alerta como leída (solo su dueño; auditoría 2026-12-07, §4.2)
   markAsRead: protectedProcedure
     .input(z.object({ alertId: z.number() }))
     .mutation(async ({ ctx, input }) => {
@@ -59,13 +60,26 @@ export const alertsRouter = router({
         const db = await getDb();
         if (!db) return { success: false };
 
+        const existing = await db
+          .select({ id: notifications.id, userId: notifications.userId, tenantId: notifications.tenantId })
+          .from(notifications)
+          .where(eq(notifications.id, input.alertId))
+          .limit(1);
+        if (existing.length === 0) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Alerta no encontrada." });
+        }
+        if (existing[0].userId !== ctx.user!.id || existing[0].tenantId !== ctx.user!.tenantId) {
+          throw new TRPCError({ code: "FORBIDDEN", message: "No tienes permiso para modificar esta alerta." });
+        }
+
         await db
           .update(notifications)
           .set({ isRead: true })
-          .where(eq(notifications.id, input.alertId));
+          .where(and(eq(notifications.id, input.alertId), eq(notifications.userId, ctx.user!.id), eq(notifications.tenantId, ctx.user!.tenantId)));
 
         return { success: true };
       } catch (error) {
+        if (error instanceof TRPCError) throw error;
         console.error("[Alerts] Error marking alert as read:", error);
         return { success: false };
       }
@@ -89,6 +103,7 @@ export const alertsRouter = router({
 
         await db.insert(notifications).values({
           userId: ctx.user!.id,
+          tenantId: ctx.user!.tenantId,
           title: input.title,
           message: input.message,
           type: input.type,
@@ -113,7 +128,7 @@ export const alertsRouter = router({
       const userNotifications = await db
         .select()
         .from(notifications)
-        .where(eq(notifications.userId, ctx.user!.id));
+        .where(and(eq(notifications.userId, ctx.user!.id), eq(notifications.tenantId, ctx.user!.tenantId)));
 
       return {
         total: userNotifications.length,

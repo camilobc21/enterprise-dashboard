@@ -22,7 +22,7 @@ import { getLoginUrl } from "@/const";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { useIsMobile } from "@/hooks/useMobile";
-import { LayoutDashboard, LogOut, PanelLeft, Users, Wifi, BarChart3, Bell, MessageSquare, FileText, Settings, TrendingUp, Network } from "lucide-react";
+import { LayoutDashboard, LogOut, PanelLeft, Users, Wifi, BarChart3, Bell, MessageSquare, FileText, Settings, TrendingUp, Network, UserRound } from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { DashboardLayoutSkeleton } from './DashboardLayoutSkeleton';
@@ -36,6 +36,7 @@ const menuItems = [
   { icon: Bell, label: "Notifications", path: "/notifications" },
   { icon: MessageSquare, label: "AI Chat", path: "/ai" },
   { icon: FileText, label: "Documents", path: "/documents" },
+  { icon: UserRound, label: "Mi cuenta", path: "/mi-cuenta" },
   { icon: Users, label: "Gestión de roles", path: "/admin", adminOnly: true },
 ];
 
