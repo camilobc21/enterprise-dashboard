@@ -4,7 +4,7 @@ import { activateAIProviderConfig, createAIMessage, createAIConversation, delete
 import { getConfiguredProviderStatus, invokeConfiguredAIChat, normalizeProviderBaseUrl } from "../ai/configuredProvider";
 import { encryptProviderKey } from "../ai/providerSecrets";
 import { resolveAIProviderModel } from "@shared/aiProviders";
-import { getDashboardData as getWiFiData } from "../_core/flaskClient";
+import { getDashboardData as getWiFiData, type FlaskDashboardData } from "../_core/flaskClient";
 import { TRPCError } from "@trpc/server";
 
 // Generar contexto detallado para la IA basado en datos WiFi
@@ -61,6 +61,25 @@ ${historico.slice(0, 20).map((h: any) => `- Escaneo ${h.id}: ${h.total_redes} re
   `;
 
   return context;
+}
+
+/**
+ * Contexto WiFi opcional para la IA. `getDashboardData()` lanza
+ * `FlaskClientError` si Flask no responde (ya no devuelve null), así que
+ * aquí se captura: sin Flask no hay contexto, pero el chat y los análisis
+ * siguen funcionando con su mensaje de reserva. Devuelve null también
+ * cuando Flask responde que todavía no hay escaneos (`sin_datos`).
+ */
+async function tryGetWiFiContext(): Promise<string | null> {
+  let wifiData: FlaskDashboardData;
+  try {
+    wifiData = await getWiFiData();
+  } catch (error) {
+    console.error("[AI] Datos WiFi no disponibles (Flask no responde):", error);
+    return null;
+  }
+  if (wifiData.sin_datos) return null;
+  return generateWiFiContext(wifiData);
 }
 
 export const aiRouter = router({
@@ -171,11 +190,13 @@ Sé conciso pero técnicamente preciso.`,
       const messages = await getConversationMessages(input.conversationId);
       const systemPrompt = conversation.systemPrompt || "You are a helpful assistant.";
 
-      // Obtener contexto de WiFi si se solicita
+      // Contexto WiFi opcional: si Flask está caído el chat sigue sin él,
+      // con una nota para que la IA no invente datos de la red.
       let contextMessage = "";
       if (input.includeWiFiContext) {
-        const wifiData = await getWiFiData();
-        contextMessage = generateWiFiContext(wifiData);
+        contextMessage =
+          (await tryGetWiFiContext()) ??
+          "Nota: los datos WiFi no estaban disponibles en este momento; responde sin contexto de la red y no inventes mediciones.";
       }
 
       const llmMessages = [
@@ -210,12 +231,10 @@ Sé conciso pero técnicamente preciso.`,
   // Análisis automático de datos WiFi
   analyzeWiFiData: protectedProcedure
     .mutation(async ({ ctx }) => {
-      const wifiData = await getWiFiData();
-      if (!wifiData || wifiData.sin_datos) {
+      const context = await tryGetWiFiContext();
+      if (!context) {
         return { analysis: "No hay datos de WiFi para analizar." };
       }
-
-      const context = generateWiFiContext(wifiData);
       const prompt = `Analiza los siguientes datos de WiFi y proporciona:
 
 1. **Resumen del Estado Actual**: Evaluación general de la salud de la red
@@ -238,12 +257,10 @@ ${context}`;
   generateReport: protectedProcedure
     .input(z.object({ format: z.enum(["text", "markdown", "html"]).optional() }))
     .mutation(async ({ ctx, input }) => {
-      const wifiData = await getWiFiData();
-      if (!wifiData || wifiData.sin_datos) {
+      const context = await tryGetWiFiContext();
+      if (!context) {
         return { report: "No hay datos para generar reporte." };
       }
-
-      const context = generateWiFiContext(wifiData);
       const prompt = `Genera un reporte profesional y detallado sobre el estado de la red WiFi:
 
 ${context}
@@ -271,12 +288,10 @@ Formato: ${input.format || "markdown"}`;
   // Obtener recomendaciones específicas
   getRecommendations: protectedProcedure
     .mutation(async ({ ctx }) => {
-      const wifiData = await getWiFiData();
-      if (!wifiData || wifiData.sin_datos) {
+      const context = await tryGetWiFiContext();
+      if (!context) {
         return { recommendations: [] };
       }
-
-      const context = generateWiFiContext(wifiData);
       const prompt = `Basándote en estos datos REALES de WiFi, genera 5-7 recomendaciones específicas, medibles y accionables.
 
 IMPORTANTE: Las recomendaciones DEBEN estar fundamentadas en los datos específicos del sistema.
@@ -320,12 +335,10 @@ Formato JSON estricto:
   // Análisis de interferencia espectral
   analyzeInterference: protectedProcedure
     .mutation(async ({ ctx }) => {
-      const wifiData = await getWiFiData();
-      if (!wifiData || wifiData.sin_datos) {
+      const context = await tryGetWiFiContext();
+      if (!context) {
         return { interference: "No hay datos disponibles" };
       }
-
-      const context = generateWiFiContext(wifiData);
       const prompt = `Analiza la interferencia espectral en los datos WiFi proporcionados:
 
 ${context}
@@ -347,12 +360,10 @@ Proporciona:
   // Predicción de anomalías futuras
   predictAnomalies: protectedProcedure
     .mutation(async ({ ctx }) => {
-      const wifiData = await getWiFiData();
-      if (!wifiData || wifiData.sin_datos) {
+      const context = await tryGetWiFiContext();
+      if (!context) {
         return { predictions: "No hay datos disponibles" };
       }
-
-      const context = generateWiFiContext(wifiData);
       const prompt = `Basándote en el histórico y tendencias de datos WiFi, predice posibles anomalías futuras:
 
 ${context}

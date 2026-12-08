@@ -24,11 +24,15 @@ export function useSocket() {
   useEffect(() => {
     if (!user) return;
 
-    // Crear conexión Socket.io
+    // Crear conexión Socket.io.
+    // Autenticación (auditoría 2026-12-07, §4.4): el servidor verifica el JWT
+    // de sesión de la cookie httpOnly y asigna la sala `user:<id>` desde ese
+    // JWT. NO se envía `query: { userId }` (el servidor lo ignora y cualquiera
+    // podía declarar ser cualquier usuario). `withCredentials: true` hace que
+    // el navegador envíe la cookie en el handshake (imprescindible en
+    // desarrollo, con el cliente en otro origen :5173).
     const socket = io(window.location.origin, {
-      query: {
-        userId: user.id,
-      },
+      withCredentials: true,
       reconnection: true,
       reconnectionDelay: 1000,
       reconnectionDelayMax: 5000,
