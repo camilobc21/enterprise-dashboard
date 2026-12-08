@@ -30,6 +30,27 @@ export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 
 /**
+ * Sesiones JWT revocadas (auditoría 2026-12-07, §4.5: las sesiones de 1 año
+ * no tenían revocación). El logout inserta aquí el `jti` del token; la
+ * verificación de sesión rechaza cualquier token cuyo `jti` esté en esta
+ * tabla. Las filas caducadas (`expiresAt` pasada) se pueden purgar.
+ */
+export const revokedSessions = mysqlTable("revoked_sessions", {
+  id: int("id").autoincrement().primaryKey(),
+  /** Identificador único del token (`jti` del JWT). */
+  jti: varchar("jti", { length: 64 }).notNull(),
+  userId: int("userId").notNull().references(() => users.id),
+  expiresAt: timestamp("expiresAt").notNull(),
+  revokedAt: timestamp("revokedAt").defaultNow().notNull(),
+}, (table) => ({
+  jtiUnique: uniqueIndex("revoked_sessions_jti_unique").on(table.jti),
+  expiresAtIdx: index("revoked_sessions_expiresAt_idx").on(table.expiresAt),
+}));
+
+export type RevokedSession = typeof revokedSessions.$inferSelect;
+export type InsertRevokedSession = typeof revokedSessions.$inferInsert;
+
+/**
  * Dashboard metrics table for storing KPI and statistics data
  */
 export const dashboardMetrics = mysqlTable("dashboard_metrics", {

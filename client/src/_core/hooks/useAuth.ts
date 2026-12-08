@@ -40,11 +40,11 @@ export function useAuth(options?: UseAuthOptions) {
     }
   }, [logoutMutation, utils]);
 
+  // El usuario vive solo en la memoria de React Query (auditoría 2026-12-07,
+  // §4.1): antes se guardaba en localStorage, donde cualquier XSS podía
+  // leerlo junto con el hash de contraseña que devolvía auth.me. La sesión
+  // real sigue en la cookie httpOnly, que JS no puede leer.
   const state = useMemo(() => {
-    localStorage.setItem(
-        "enterprise-dashboard-user-info",
-      JSON.stringify(meQuery.data)
-    );
     return {
       user: meQuery.data ?? null,
       loading: meQuery.isLoading || logoutMutation.isPending,

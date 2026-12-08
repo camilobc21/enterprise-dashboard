@@ -1,5 +1,6 @@
 import { protectedProcedure, router } from "../_core/trpc";
 import { z } from "zod";
+import { TRPCError } from "@trpc/server";
 import { getDb } from "../db";
 import { notifications } from "../../drizzle/schema";
 import { eq, desc, and } from "drizzle-orm";
@@ -51,7 +52,7 @@ export const alertsRouter = router({
     }
   }),
 
-  // Marcar alerta como leída
+  // Marcar alerta como leída (solo su dueño; auditoría 2026-12-07, §4.2)
   markAsRead: protectedProcedure
     .input(z.object({ alertId: z.number() }))
     .mutation(async ({ ctx, input }) => {
@@ -59,13 +60,26 @@ export const alertsRouter = router({
         const db = await getDb();
         if (!db) return { success: false };
 
+        const existing = await db
+          .select({ id: notifications.id, userId: notifications.userId })
+          .from(notifications)
+          .where(eq(notifications.id, input.alertId))
+          .limit(1);
+        if (existing.length === 0) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Alerta no encontrada." });
+        }
+        if (existing[0].userId !== ctx.user!.id) {
+          throw new TRPCError({ code: "FORBIDDEN", message: "No tienes permiso para modificar esta alerta." });
+        }
+
         await db
           .update(notifications)
           .set({ isRead: true })
-          .where(eq(notifications.id, input.alertId));
+          .where(and(eq(notifications.id, input.alertId), eq(notifications.userId, ctx.user!.id)));
 
         return { success: true };
       } catch (error) {
+        if (error instanceof TRPCError) throw error;
         console.error("[Alerts] Error marking alert as read:", error);
         return { success: false };
       }

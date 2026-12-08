@@ -2,6 +2,8 @@ import type { Express } from "express";
 import { ENV } from "./env";
 import fs from "node:fs";
 import { isLocalStorageEnabled, resolveLocalStoragePath } from "../storageLocal";
+import { getLocalSessionUserId } from "../auth/session";
+import { getDocumentByFileKey, getUserById } from "../db";
 
 export function registerStorageProxy(app: Express) {
   app.get("/manus-storage/*", async (req, res) => {
@@ -9,6 +11,29 @@ export function registerStorageProxy(app: Express) {
     if (!key) {
       res.status(400).send("Missing storage key");
       return;
+    }
+
+    // Autenticación obligatoria (auditoría 2026-12-07, §4.9): antes esta
+    // ruta era pública y cualquier documento era descargable por URL. La
+    // sesión se verifica con el mismo JWT de cookie que usa tRPC.
+    const userId = await getLocalSessionUserId(req);
+    if (!userId) {
+      res.status(401).send("Authentication required");
+      return;
+    }
+
+    // Si la clave corresponde a un documento registrado, se comprueba su
+    // bandera isPublic: un documento privado solo lo descarga su dueño (o
+    // un admin). Las claves que no son documentos (p. ej. imágenes
+    // generadas por IA) no tienen bandera y quedan cubiertas por la
+    // autenticación anterior.
+    const document = await getDocumentByFileKey(key);
+    if (document && !document.isPublic) {
+      const requester = await getUserById(userId);
+      if (document.userId !== userId && requester?.role !== "admin") {
+        res.status(403).send("Forbidden");
+        return;
+      }
     }
 
     if (isLocalStorageEnabled()) {
@@ -19,7 +44,14 @@ export function registerStorageProxy(app: Express) {
           return;
         }
 
+        // El Content-Type se fija desde el MIME registrado del documento (o
+        // application/octet-stream si no hay registro), nunca desde la
+        // extensión del archivo: un .html subido como texto no debe servirse
+        // como HTML. nosniff impide que el navegador reinterprete el tipo.
         res.set("Cache-Control", "no-store");
+        res.set("X-Content-Type-Options", "nosniff");
+        res.set("Content-Type", document?.mimeType || "application/octet-stream");
+        res.set("Content-Disposition", "inline");
         res.sendFile(localPath);
       } catch (error) {
         console.error("[StorageProxy] local storage error:", error);

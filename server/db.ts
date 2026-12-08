@@ -1,15 +1,144 @@
 import { eq, and, desc, isNotNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
-import { users, dashboardMetrics, InsertDashboardMetric, auditLogs, InsertAuditLog, notifications, InsertNotification, documents, InsertDocument, aiConversations, InsertAIConversation, aiMessages, InsertAIMessage, aiProviderConfigs, crudRecords, InsertCRUDRecord, networkDevices, InsertNetworkDevice } from "../drizzle/schema";
+import mysql from "mysql2/promise";
+import { users, dashboardMetrics, InsertDashboardMetric, auditLogs, InsertAuditLog, notifications, InsertNotification, documents, InsertDocument, aiConversations, InsertAIConversation, aiMessages, InsertAIMessage, aiProviderConfigs, crudRecords, InsertCRUDRecord, networkDevices, InsertNetworkDevice, revokedSessions, type User } from "../drizzle/schema";
 
-let _db: ReturnType<typeof drizzle> | null = null;
+/**
+ * Vista pública de un usuario: lo único que el servidor puede devolver al
+ * cliente. NUNCA incluye `passwordHash` (auditoría 2026-12-07, §4.1).
+ */
+export type PublicUser = Pick<User, "id" | "name" | "email" | "role" | "openId">;
+
+const PUBLIC_USER_COLUMNS = {
+  id: users.id,
+  name: users.name,
+  email: users.email,
+  role: users.role,
+  openId: users.openId,
+} as const;
+
+export function toPublicUser(user: {
+  id: number;
+  name: string | null;
+  email: string | null;
+  role: "user" | "admin";
+  openId: string;
+}): PublicUser {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    openId: user.openId,
+  };
+}
+
+/** Tope máximo de filas por página en listas sin paginación propia. */
+export const MAX_PAGE_SIZE = 100;
+
+function clampPageSize(limit: number, fallback = 50): number {
+  if (!Number.isFinite(limit) || limit <= 0) return fallback;
+  return Math.min(Math.floor(limit), MAX_PAGE_SIZE);
+}
+
+function clampOffset(offset: number): number {
+  if (!Number.isFinite(offset) || offset < 0) return 0;
+  return Math.floor(offset);
+}
+
+/**
+ * Pool MySQL (auditoría de ingeniería 2026-12-07, C-E5). Antes:
+ * `drizzle(process.env.DATABASE_URL)` sin opciones de pool y con un
+ * try/catch que no servía — `drizzle()` es perezoso y el error de conexión
+ * aparece en la primera consulta, no ahí — y la instancia quedaba cacheada
+ * para siempre: si MySQL caía y volvía, el proceso seguía con la conexión
+ * rota y había que reiniciar Node.
+ *
+ * Ahora hay un pool `mysql2` con límite de conexiones y timeout. Dos
+ * cosas lo hacen resistente a caídas de MySQL sin tocar el resto de
+ * funciones de este archivo:
+ *
+ * 1. La conexión se verifica de verdad al crear el pool (SELECT 1): si
+ *    falla con un error de conexión (PROTOCOL_CONNECTION_LOST,
+ *    ECONNREFUSED, ...) se reintenta con backoff, máximo 3 intentos.
+ *    Los errores que no son de conexión (p. ej. credenciales inválidas)
+ *    no se reintentan.
+ * 2. El propio pool se autorrepara por consulta: mysql2 retira
+ *    automáticamente las conexiones muertas (p. ej. tras reiniciar MySQL)
+ *    y abre conexiones nuevas en la siguiente consulta, así que la
+ *    instancia cacheada ya no queda rota para siempre. Reiniciar MySQL
+ *    con la app corriendo ya no exige reiniciar Node.
+ */
+const POOL_CONNECTION_LIMIT = 10;
+const POOL_CONNECT_TIMEOUT_MS = 10_000;
+const MAX_CONNECT_ATTEMPTS = 3;
+const RETRYABLE_CONNECTION_CODES = new Set([
+  "PROTOCOL_CONNECTION_LOST",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+]);
+
+function isRetryableConnectionError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    RETRYABLE_CONNECTION_CODES.has(String((error as { code: unknown }).code))
+  );
+}
+
+const sleep = (ms: number) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+let _pool: mysql.Pool | null = null;
+
+function createDb(pool: mysql.Pool) {
+  return drizzle(pool);
+}
+
+let _db: ReturnType<typeof createDb> | null = null;
+
+async function createPool(databaseUrl: string): Promise<mysql.Pool> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= MAX_CONNECT_ATTEMPTS; attempt++) {
+    const pool = mysql.createPool({
+      uri: databaseUrl,
+      connectionLimit: POOL_CONNECTION_LIMIT,
+      connectTimeout: POOL_CONNECT_TIMEOUT_MS,
+      waitForConnections: true,
+    });
+    try {
+      // Verificar la conexión de verdad: sin esto, el primer error
+      // aparecería en la primera consulta del llamador.
+      await pool.query("SELECT 1");
+      return pool;
+    } catch (error) {
+      // La comprobación falló: cerrar este pool antes de reintentar para
+      // no dejar conexiones a medias.
+      await pool.end().catch(() => undefined);
+      lastError = error;
+      // Errores que no son de conexión (p. ej. credenciales inválidas) no
+      // se reintentan: volver a intentarlo no los arregla.
+      if (!isRetryableConnectionError(error) || attempt === MAX_CONNECT_ATTEMPTS) {
+        throw error;
+      }
+      // Backoff exponencial: 250 ms, 500 ms (máximo 3 intentos).
+      await sleep(250 * 2 ** (attempt - 1));
+    }
+  }
+  throw lastError;
+}
 
 export async function getDb() {
   if (!_db && process.env.DATABASE_URL) {
     try {
-      _db = drizzle(process.env.DATABASE_URL);
+      _pool = await createPool(process.env.DATABASE_URL);
+      _db = createDb(_pool);
     } catch (error) {
       console.warn("[Database] Failed to connect:", error);
+      _pool = null;
       _db = null;
     }
   }
@@ -43,10 +172,16 @@ export async function createLocalUser(input: {
     throw new Error("Database not available");
   }
 
-  const [{ count: registeredUserCount }] = await db
-    .select({ count: sql<number>`count(*)` })
-    .from(users)
-    .where(isNotNull(users.passwordHash));
+  // El primer usuario YA NO es admin automáticamente (auditoría 2026-12-07,
+  // §4.6). El admin inicial se designa por variable de entorno: si el correo
+  // del registro coincide con ADMIN_EMAIL, ese usuario es admin; en caso
+  // contrario es un usuario normal. Si no hay ADMIN_EMAIL, no existe ningún
+  // admin hasta que uno se designe manualmente (p. ej. con
+  // `UPDATE users SET role='admin' WHERE email='...'` en MySQL, o con
+  // updateUserRole desde un admin existente). Esto además elimina la
+  // condición de carrera del conteo→inserción anterior.
+  const adminEmail = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
+  const role = adminEmail && input.email.toLowerCase() === adminEmail ? "admin" : "user";
 
   await db.insert(users).values({
     openId: input.openId,
@@ -54,8 +189,7 @@ export async function createLocalUser(input: {
     email: input.email,
     passwordHash: input.passwordHash,
     loginMethod: "email_password",
-    // The first locally registered account initializes the administration area.
-    role: Number(registeredUserCount) === 0 ? "admin" : "user",
+    role,
     lastSignedIn: new Date(),
   });
 
@@ -82,22 +216,27 @@ export async function updateUserLastSignedIn(userId: number) {
   return true;
 }
 
-export async function getAllUsers() {
+export async function getAllUsers(limit: number = 50, offset: number = 0) {
   const db = await getDb();
   if (!db) return [];
+  // Proyección sin passwordHash (auditoría 2026-12-07, §4.1). Se conservan
+  // createdAt/updatedAt/lastSignedIn porque el panel de admin los muestra.
   return db
     .select({
       id: users.id,
       name: users.name,
       email: users.email,
       role: users.role,
+      openId: users.openId,
       createdAt: users.createdAt,
       updatedAt: users.updatedAt,
       lastSignedIn: users.lastSignedIn,
     })
     .from(users)
     .where(isNotNull(users.passwordHash))
-    .orderBy(desc(users.createdAt));
+    .orderBy(desc(users.createdAt))
+    .limit(clampPageSize(limit))
+    .offset(clampOffset(offset));
 }
 
 export async function countRegisteredAdmins() {
@@ -112,23 +251,50 @@ export async function countRegisteredAdmins() {
   return Number(count);
 }
 
-export async function getUserById(id: number) {
+export async function getUserById(id: number): Promise<PublicUser | null> {
   const db = await getDb();
   if (!db) return null;
-  const result = await db.select().from(users).where(eq(users.id, id)).limit(1);
-  return result.length > 0 ? result[0] : null;
+  // Proyección sin passwordHash (auditoría 2026-12-07, §4.1): este es el
+  // único camino por el que un usuario llega al cliente (contexto tRPC,
+  // auth.me, users.getUser/getCurrentUser), así que el hash no puede salir
+  // por aquí. La verificación de contraseña usa getUserByEmail, interna.
+  const result = await db.select(PUBLIC_USER_COLUMNS).from(users).where(eq(users.id, id)).limit(1);
+  return result.length > 0 ? toPublicUser(result[0]) : null;
+}
+
+// Revocación de sesiones JWT (auditoría 2026-12-07, §4.5).
+export async function isSessionRevoked(jti: string): Promise<boolean> {
+  const db = await getDb();
+  // Sin base de datos no se puede consultar la revocación: se devuelve
+  // false porque sin BD tampoco se puede resolver ningún usuario (el
+  // contexto queda sin autenticar igualmente). Con BD configurada, la
+  // revocación sí se aplica.
+  if (!db) return false;
+  const result = await db.select({ id: revokedSessions.id }).from(revokedSessions).where(eq(revokedSessions.jti, jti)).limit(1);
+  return result.length > 0;
+}
+
+export async function revokeSession(jti: string, userId: number, expiresAt: Date): Promise<boolean> {
+  const db = await getDb();
+  if (!db) return false;
+  try {
+    await db.insert(revokedSessions).values({ jti, userId, expiresAt }).onDuplicateKeyUpdate({ set: { expiresAt } });
+    return true;
+  } catch (error) {
+    console.error("[Database] Error revoking session:", error);
+    return false;
+  }
 }
 
 export async function updateUserRole(userId: number, role: "user" | "admin") {
   const db = await getDb();
   if (!db) return null;
   try {
-    console.log(`[Database] Updating user ${userId} role to ${role}`);
-    const updateResult = await db.update(users).set({ role }).where(eq(users.id, userId));
-    console.log(`[Database] Update result:`, updateResult);
-    const updatedUser = await db.select().from(users).where(eq(users.id, userId)).limit(1);
-    console.log(`[Database] Updated user:`, updatedUser);
-    return updatedUser.length > 0 ? updatedUser[0] : null;
+    await db.update(users).set({ role }).where(eq(users.id, userId));
+    const updatedUser = await db.select(PUBLIC_USER_COLUMNS).from(users).where(eq(users.id, userId)).limit(1);
+    // Se devuelve la proyección pública, nunca la fila completa (el hash no
+    // debe llegar ni a los logs ni al cliente; auditoría 2026-12-07, §4.1).
+    return updatedUser.length > 0 ? toPublicUser(updatedUser[0]) : null;
   } catch (error) {
     console.error("[Database] Error updating user role:", error);
     throw error;
@@ -161,6 +327,13 @@ export async function getUserDashboardMetrics(userId: number) {
   const db = await getDb();
   if (!db) return [];
   return db.select().from(dashboardMetrics).where(eq(dashboardMetrics.userId, userId));
+}
+
+export async function getDashboardMetricById(id: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db.select().from(dashboardMetrics).where(eq(dashboardMetrics.id, id)).limit(1);
+  return result.length > 0 ? result[0] : null;
 }
 
 export async function updateDashboardMetric(id: number, data: Partial<InsertDashboardMetric>) {
@@ -212,6 +385,13 @@ export async function getUnreadNotifications(userId: number) {
   }
 }
 
+export async function getNotificationById(id: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db.select().from(notifications).where(eq(notifications.id, id)).limit(1);
+  return result.length > 0 ? result[0] : null;
+}
+
 export async function createNotification(data: InsertNotification) {
   const db = await getDb();
   if (!db) return null;
@@ -249,6 +429,13 @@ export async function getDocumentById(id: number) {
   return result.length > 0 ? result[0] : null;
 }
 
+export async function getDocumentByFileKey(fileKey: string) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db.select().from(documents).where(eq(documents.fileKey, fileKey)).limit(1);
+  return result.length > 0 ? result[0] : null;
+}
+
 export async function createDocument(data: InsertDocument) {
   const db = await getDb();
   if (!db) return null;
@@ -263,13 +450,15 @@ export async function deleteDocument(id: number) {
 }
 
 // Connected network device inventory
-export async function getNetworkDevices() {
+export async function getNetworkDevices(limit: number = 50, offset: number = 0) {
   const db = await getDb();
   if (!db) return [];
   return db
     .select()
     .from(networkDevices)
-    .orderBy(desc(networkDevices.lastSeen));
+    .orderBy(desc(networkDevices.lastSeen))
+    .limit(clampPageSize(limit))
+    .offset(clampOffset(offset));
 }
 
 export async function updateNetworkDeviceTrust(id: number, isTrusted: boolean) {
@@ -482,7 +671,10 @@ export async function getUserCRUDRecords(userId: number, recordType?: string, li
   if (!db) return [];
   let query = db.select().from(crudRecords).where(eq(crudRecords.userId, userId));
   if (recordType) {
-    query = db.select().from(crudRecords).where(eq(crudRecords.userId, userId) && eq(crudRecords.recordType, recordType));
+    // Antes: `eq(userId) && eq(recordType)` — el && de JS devolvía solo el
+    // segundo operando y el filtro por usuario desaparecía (auditoría
+    // 2026-12-07, §4.3). Ahora se combinan con and() de Drizzle.
+    query = db.select().from(crudRecords).where(and(eq(crudRecords.userId, userId), eq(crudRecords.recordType, recordType)));
   }
   return query.orderBy(desc(crudRecords.createdAt)).limit(limit).offset(offset);
 }

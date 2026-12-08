@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { TRPCError } from "@trpc/server";
 import { protectedProcedure, router } from "../_core/trpc";
-import { getUserNotifications, getUnreadNotifications, createNotification, markNotificationAsRead } from "../db";
+import { getUserNotifications, getUnreadNotifications, createNotification, markNotificationAsRead, getNotificationById } from "../db";
 
 export const notificationsRouter = router({
   getNotifications: protectedProcedure
@@ -11,7 +12,18 @@ export const notificationsRouter = router({
 
   markAsRead: protectedProcedure
     .input(z.object({ notificationId: z.number() }))
-    .mutation(({ input }) => markNotificationAsRead(input.notificationId)),
+    .mutation(async ({ ctx, input }) => {
+      // Control de propiedad (auditoría 2026-12-07, §4.2): solo el dueño
+      // de la notificación puede marcarla como leída.
+      const notification = await getNotificationById(input.notificationId);
+      if (!notification) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Notificación no encontrada." });
+      }
+      if (notification.userId !== ctx.user.id) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "No tienes permiso para modificar esta notificación." });
+      }
+      return markNotificationAsRead(input.notificationId);
+    }),
 
   create: protectedProcedure
     .input(

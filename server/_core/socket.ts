@@ -1,5 +1,6 @@
 import { Server as SocketIOServer } from "socket.io";
 import { Server as HTTPServer } from "http";
+import { getSessionTokenFromCookieHeader, verifySessionToken } from "../auth/session";
 
 
 // Tipos para eventos
@@ -31,23 +32,60 @@ export interface UserActivityEvent {
 // Mapa de usuarios conectados
 const connectedUsers = new Map<string, { userId: number; socketId: string }>();
 
+// Orígenes permitidos para Socket.IO: los mismos del dashboard que ya usa
+// Flask (DASHBOARD_ORIGINS, lista separada por comas; auditoría 2026-12-07,
+// §4.4 y hallazgo C2). En desarrollo, localhost del cliente Vite y del
+// propio servidor. En producción SIN DASHBOARD_ORIGINS no se permite ningún
+// origen cruzado (fallar cerrado): el dashboard servido desde el mismo
+// origen no necesita CORS. Nunca '*' ni undefined.
+function getSocketAllowedOrigins(): string[] {
+  const configured = (process.env.DASHBOARD_ORIGINS ?? "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  if (configured.length > 0) return configured;
+  if (process.env.NODE_ENV === "production") return [];
+  return [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+  ];
+}
+
 export function setupSocketIO(httpServer: HTTPServer) {
   const io = new SocketIOServer(httpServer, {
     cors: {
-      origin: process.env.NODE_ENV === "production" ? undefined : "*",
+      origin: getSocketAllowedOrigins(),
       methods: ["GET", "POST"],
+      credentials: true,
     },
     transports: ["websocket", "polling"],
   });
 
-  // Middleware de autenticación
-  io.use((socket, next) => {
-    const userId = socket.handshake.query.userId as string;
-    if (!userId) {
-      return next(new Error("Authentication error"));
+  // Middleware de autenticación (auditoría 2026-12-07, §4.4): la identidad
+  // NO se toma de `query.userId` (cualquiera podía declarar ser cualquier
+  // usuario). Se verifica el JWT de sesión: primero `auth.token` del
+  // handshake y, si no viene, la cookie de sesión httpOnly que el navegador
+  // envía con `withCredentials: true`. Sin token válido, la conexión se
+  // rechaza. El `userId` de la query se ignora por completo.
+  io.use(async (socket, next) => {
+    try {
+      const authToken = typeof socket.handshake.auth?.token === "string" ? socket.handshake.auth.token : null;
+      const cookieToken = getSessionTokenFromCookieHeader(socket.handshake.headers.cookie);
+      const token = authToken ?? cookieToken;
+      if (!token) {
+        return next(new Error("Authentication error"));
+      }
+      const session = await verifySessionToken(token);
+      if (!session) {
+        return next(new Error("Authentication error"));
+      }
+      socket.data.userId = session.userId;
+      next();
+    } catch {
+      next(new Error("Authentication error"));
     }
-    socket.data.userId = parseInt(userId);
-    next();
   });
 
   // Conexión

@@ -2,9 +2,9 @@ import { TRPCError } from "@trpc/server";
 import { randomUUID } from "node:crypto";
 import type { Request, Response } from "express";
 import { z } from "zod";
-import { COOKIE_NAME, ONE_YEAR_MS } from "../../shared/const";
+import { COOKIE_NAME, SESSION_TTL_MS } from "../../shared/const";
 import { hashPassword, verifyPassword } from "../auth/password";
-import { createLocalSession } from "../auth/session";
+import { createLocalSession, revokeLocalSession } from "../auth/session";
 import { getSessionCookieOptions } from "../_core/cookies";
 import { publicProcedure, router } from "../_core/trpc";
 import * as db from "../db";
@@ -14,6 +14,44 @@ const credentialsSchema = z.object({
   password: z.string().min(6, "La contraseña debe tener al menos 6 caracteres."),
 });
 
+// Rate limiting en memoria para login/registro (auditoría 2026-12-07, §4.6):
+// 5 intentos por IP por minuto; al sexto se responde 429. Es una defensa
+// básica de un solo proceso: si la app escala a varios procesos, hay que
+// sustituirlo por un limitador compartido (p. ej. Redis). Un login con
+// éxito limpia el contador de esa IP.
+const AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
+const AUTH_RATE_LIMIT_MAX_ATTEMPTS = 5;
+const authAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function getClientIp(req: Request): string {
+  const forwarded = req.headers["x-forwarded-for"];
+  const firstForwarded = Array.isArray(forwarded)
+    ? forwarded[0]
+    : forwarded?.split(",")[0]?.trim();
+  return firstForwarded || req.ip || req.socket?.remoteAddress || "unknown";
+}
+
+function checkAuthRateLimit(req: Request): void {
+  const ip = getClientIp(req);
+  const now = Date.now();
+  const entry = authAttempts.get(ip);
+  if (!entry || now >= entry.resetAt) {
+    authAttempts.set(ip, { count: 1, resetAt: now + AUTH_RATE_LIMIT_WINDOW_MS });
+    return;
+  }
+  entry.count += 1;
+  if (entry.count > AUTH_RATE_LIMIT_MAX_ATTEMPTS) {
+    throw new TRPCError({
+      code: "TOO_MANY_REQUESTS",
+      message: "Demasiados intentos. Espera un minuto e inténtalo de nuevo.",
+    });
+  }
+}
+
+function clearAuthRateLimit(req: Request): void {
+  authAttempts.delete(getClientIp(req));
+}
+
 function setSessionCookie(
   res: Response,
   req: Request,
@@ -21,7 +59,7 @@ function setSessionCookie(
 ) {
   res.cookie(COOKIE_NAME, token, {
     ...getSessionCookieOptions(req),
-    maxAge: ONE_YEAR_MS,
+    maxAge: SESSION_TTL_MS,
   });
 }
 
@@ -33,6 +71,7 @@ export const authRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
+      checkAuthRateLimit(ctx.req);
       const existingUser = await db.getUserByEmail(input.email);
       if (existingUser) {
         throw new TRPCError({
@@ -53,6 +92,7 @@ export const authRouter = router({
         email: user.email,
       });
       setSessionCookie(ctx.res, ctx.req, token);
+      clearAuthRateLimit(ctx.req);
 
       return {
         success: true,
@@ -66,6 +106,7 @@ export const authRouter = router({
     }),
 
   login: publicProcedure.input(credentialsSchema).mutation(async ({ input, ctx }) => {
+    checkAuthRateLimit(ctx.req);
     const user = await db.getUserByEmail(input.email);
     if (!user || !user.passwordHash || !verifyPassword(input.password, user.passwordHash)) {
       throw new TRPCError({
@@ -80,6 +121,7 @@ export const authRouter = router({
       email: user.email,
     });
     setSessionCookie(ctx.res, ctx.req, token);
+    clearAuthRateLimit(ctx.req);
 
     return {
       success: true,
@@ -92,9 +134,23 @@ export const authRouter = router({
     };
   }),
 
-  me: publicProcedure.query(({ ctx }) => ctx.user),
+  // Proyección pública: nunca se devuelve el usuario completo de BD
+  // (auditoría 2026-12-07, §4.1: antes se filtraba passwordHash).
+  me: publicProcedure.query(({ ctx }) => {
+    if (!ctx.user) return null;
+    return {
+      id: ctx.user.id,
+      name: ctx.user.name,
+      email: ctx.user.email,
+      role: ctx.user.role,
+      openId: ctx.user.openId,
+    };
+  }),
 
-  logout: publicProcedure.mutation(({ ctx }) => {
+  logout: publicProcedure.mutation(async ({ ctx }) => {
+    // Revoca el token en BD para que no siga válido tras el logout
+    // (auditoría 2026-12-07, §4.5); además se borra la cookie.
+    await revokeLocalSession(ctx.req);
     ctx.res.clearCookie(COOKIE_NAME, {
       ...getSessionCookieOptions(ctx.req),
       maxAge: -1,

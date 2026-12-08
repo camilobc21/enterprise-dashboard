@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { TRPCError } from "@trpc/server";
 import { protectedProcedure, router } from "../_core/trpc";
-import { getUserDashboardMetrics, createDashboardMetric, updateDashboardMetric } from "../db";
+import { getUserDashboardMetrics, createDashboardMetric, updateDashboardMetric, getDashboardMetricById } from "../db";
 
 export const dashboardRouter = router({
   getMetrics: protectedProcedure.query(({ ctx }) =>
@@ -40,8 +41,17 @@ export const dashboardRouter = router({
         metadata: z.record(z.string(), z.any()).optional(),
       })
     )
-    .mutation(({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      // Control de propiedad (auditoría 2026-12-07, §4.2): solo el dueño
+      // de la métrica puede modificarla.
       const { id, ...updateData } = input;
+      const metric = await getDashboardMetricById(id);
+      if (!metric) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Métrica no encontrada." });
+      }
+      if (metric.userId !== ctx.user.id) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "No tienes permiso para modificar esta métrica." });
+      }
       return updateDashboardMetric(id, updateData);
     }),
 });

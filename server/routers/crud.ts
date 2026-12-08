@@ -1,6 +1,20 @@
 import { z } from "zod";
+import { TRPCError } from "@trpc/server";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getUserCRUDRecords, getCRUDRecordById, createCRUDRecord, updateCRUDRecord, deleteCRUDRecord } from "../db";
+
+// Control de propiedad (auditoría 2026-12-07, §4.2): un registro solo lo
+// puede leer/modificar/borrar su dueño. Patrón del router de IA (ai.ts).
+async function getOwnedRecord(id: number, userId: number) {
+  const record = await getCRUDRecordById(id);
+  if (!record) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "Registro no encontrado." });
+  }
+  if (record.userId !== userId) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "No tienes permiso para acceder a este registro." });
+  }
+  return record;
+}
 
 export const crudRouter = router({
   getRecords: protectedProcedure
@@ -9,7 +23,7 @@ export const crudRouter = router({
 
   getRecord: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .query(({ input }) => getCRUDRecordById(input.id)),
+    .query(({ ctx, input }) => getOwnedRecord(input.id, ctx.user.id)),
 
   create: protectedProcedure
     .input(
@@ -46,12 +60,16 @@ export const crudRouter = router({
         tags: z.array(z.string()).optional(),
       })
     )
-    .mutation(({ input }) => {
+    .mutation(async ({ ctx, input }) => {
       const { id, ...updateData } = input;
+      await getOwnedRecord(id, ctx.user.id);
       return updateCRUDRecord(id, updateData);
     }),
 
   delete: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .mutation(({ input }) => deleteCRUDRecord(input.id)),
+    .mutation(async ({ ctx, input }) => {
+      await getOwnedRecord(input.id, ctx.user.id);
+      return deleteCRUDRecord(input.id);
+    }),
 });
