@@ -6,12 +6,17 @@ import { createServer } from "http";
 import net from "net";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerStorageProxy } from "./storageProxy";
+import { startRevokedSessionCleanup } from "./sessionCleanup";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
 import { setupSocketIO } from "./socket";
 import { getLanUrls } from "./lan";
 import { validateEnv } from "./env";
+import {
+  createExpressRateLimitStore,
+  getRateLimitBackend,
+} from "./rateLimit";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -78,11 +83,20 @@ async function startServer() {
   registerStorageProxy(app);
 
   // A6: límite general de la API: 100 peticiones/min por IP.
+  // Store compartido (server/_core/rateLimit.ts): con REDIS_URL definida
+  // el contador vive en Redis y se comparte entre instancias; sin ella,
+  // se usa memoria por proceso y se registra un warning al arrancar.
+  // Cada limitador necesita su propia instancia de store, con prefijo
+  // distinto, para que los contadores no se mezclen.
+  const rateLimitBackend = getRateLimitBackend();
   const apiLimiter = rateLimit({
     windowMs: 60_000,
     limit: 100,
     standardHeaders: "draft-7",
     legacyHeaders: false,
+    store: createExpressRateLimitStore(rateLimitBackend, {
+      keyPrefix: "api:",
+    }),
     message: {
       error:
         "Demasiadas peticiones. Espera un minuto e inténtalo de nuevo.",
@@ -97,6 +111,9 @@ async function startServer() {
     limit: 5,
     standardHeaders: "draft-7",
     legacyHeaders: false,
+    store: createExpressRateLimitStore(rateLimitBackend, {
+      keyPrefix: "login:",
+    }),
     message: {
       error:
         "Demasiados intentos de inicio de sesión. Espera un minuto e inténtalo de nuevo.",
@@ -156,6 +173,11 @@ async function startServer() {
   });
 
   console.log(`Server running on http://localhost:${port}/`);
+  // Purga programada de sesiones revocadas caducadas (auditoría final
+  // 2026-12-07, P1-5/A8): sin esto `revoked_sessions` crecía sin límite.
+  // Primera purga a los 30 s, luego cada 24 h (o lo que diga
+  // REVOKED_SESSION_PURGE_INTERVAL_MS). Ver server/_core/sessionCleanup.ts.
+  startRevokedSessionCleanup();
   for (const lanUrl of getLanUrls(port)) {
     console.log(`LAN access available at ${lanUrl}/`);
   }

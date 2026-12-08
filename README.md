@@ -9,8 +9,15 @@ es un panel de gestión estándar.
 > **Estado honesto (2026-12-07):** prototipo avanzado, no un producto
 > terminado. Funciona en local para un solo usuario/empresa. **No está listo
 > para producción ni para venderse a terceros:** faltan controles de
-> seguridad (ver "Limitaciones conocidas"), no hay CI/CD, no hay backups
-> programados ni purga de escaneos, y no hay multi-tenant ni facturación.
+> seguridad (ver "Limitaciones conocidas"), no hay CI/CD, el restore del
+> backup nunca se ha probado en un MySQL real, y no hay facturación real.
+> Los backups y las purgas SÍ están programados desde diciembre de 2026
+> (ver `docs/backups-y-purga.md`): backup diario 03:00 y purga de escaneos
+> domingos 04:00 en el servicio `maintenance` de Docker Compose, y purga
+> de sesiones revocadas cada 24 h dentro del servidor Node. La base
+> multi-tenant existe desde la migración 0009 (ver `docs/multitenant.md`),
+> pero todavía no hay facturación real: los planes existen solo como
+> catálogo (ver `docs/billing.md`).
 > Las auditorías de diciembre de 2026 (`auditoria-enterprise-dashboard.md`,
 > `auditoria-empresarial-enterprise-dashboard.md`,
 > `auditoria-ingenieria-enterprise-dashboard.md`) detallan los hallazgos y
@@ -116,16 +123,18 @@ client/src/components/ ← componentes, incluidos 53 de shadcn/ui
 server/routers/       ← 13 routers tRPC (ver server/routers.ts)
 server/_core/         ← Express, tRPC, Flask client, Socket.IO, env
 server/db.ts          ← consultas Drizzle
-drizzle/              ← esquema (13 tablas) y migraciones 0000–0006
+drizzle/              ← esquema (15 tablas) y migraciones 0000–0009
 app.py                ← backend Flask (WiFi)
 esp32_wifi_dashboard.ino ← firmware ESP32
 shared/               ← constantes y tipos compartidos
 ```
 
-**Tablas (13):** `users`, `dashboard_metrics`, `audit_logs`,
+**Tablas (15):** `users`, `dashboard_metrics`, `audit_logs`,
 `notifications`, `documents`, `network_devices`, `ai_conversations`,
 `ai_messages`, `ai_provider_configs`, `crud_records`, `wifi_scans`,
-`wifi_channels`, `wifi_alerts`, `wifi_predictions`.
+`wifi_channels`, `wifi_alerts`, `wifi_predictions`, `organizations`,
+`plans` (las dos últimas son la base multi-tenant y el catálogo de
+planes, migración 0009; ver `docs/multitenant.md` y `docs/billing.md`).
 
 **Routers tRPC (13):** `system`, `auth`, `dashboard`, `notifications`,
 `documents`, `ai`, `crud`, `audit`, `users`, `wifi`, `export`, `alerts`,
@@ -155,14 +164,25 @@ shared/               ← constantes y tipos compartidos
 - **Despliegue:** `docker-compose.yml` y `render.yaml` están en revisión;
   no hay CI/CD ni `.github/`. `DIAGNOSTIC_REPORT.json` (julio 2026) está
   desactualizado: hay que regenerarlo.
-- **Datos:** sin backups programados ni purga: un escaneo cada 30 s escribe
+- **Datos:** backups y purgas programados desde diciembre de 2026 (ver
+  `docs/backups-y-purga.md`): backup diario 03:00 y purga de escaneos
+  domingos 04:00 en el servicio `maintenance` de Docker Compose; purga de
+  sesiones revocadas cada 24 h dentro de Node. Pendiente: probar el
+  restore contra un MySQL real. Un escaneo cada 30 s escribe
   ~40.000 filas/día en las tablas WiFi. Sin paginación en `getAllUsers` y
   `getNetworkDevices`. Los errores de los routers WiFi se silencian
   devolviendo `[]`/`null`, así que la UI no distingue "sin datos" de
   "servicio caído".
-- **Privacidad (Ley 1581 de 2012, Colombia):** no hay política de
-  privacidad, consentimiento ni procedimiento de borrado/exportación de
-  datos del titular.
+- **Privacidad (Ley 1581 de 2012, Colombia):** política de privacidad en
+  `docs/politica-privacidad.md` y en la página pública `/privacidad`; el
+  registro exige aceptar la política (`users.privacyPolicyAcceptedAt`,
+  migración `0008`); el titular exporta sus datos en JSON y elimina su
+  cuenta (contraseña + escribir ELIMINAR) desde `/mi-cuenta`
+  (`server/routers/privacy.ts`). Limitaciones: los archivos físicos de
+  los documentos no se borran automáticamente (solo sus metadatos) y los
+  escaneos WiFi del servicio Flask quedan fuera de la exportación; los
+  `[PLACEHOLDERS]` de la política deben reemplazarse por los datos reales
+  del responsable antes de ofrecer el sistema a terceros.
 - **Flujos sin validar de extremo a extremo:** el login que no entra al
   dashboard tras iniciar sesión, la detección ARP sin registros reales en
   Windows/XAMPP y el error 404 del chat con proveedor configurado (ver

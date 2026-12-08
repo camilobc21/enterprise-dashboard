@@ -10,6 +10,8 @@
  *   - 3 métricas de dashboard (KPI) del administrador.
  *   - 1 escaneo WiFi de ejemplo (8 redes, canal óptimo 6) con sus
  *     13 filas de canales y 1 predicción (estimación, no medición).
+ *   - Todo en el tenant por defecto ("Personal", migración 0008): el seed
+ *     crea el tenant y los planes si no existen.
  *
  * Uso:
  *   1. Copia LOCAL_ENV_TEMPLATE.txt a .env y pon un DATABASE_URL
@@ -44,9 +46,10 @@ if (!databaseUrl) {
 
   try {
     await ensureSchema(connection);
-    const adminId = await seedUsers(connection);
-    await seedMetrics(connection, adminId);
-    await seedWifiScan(connection, adminId);
+    const tenantId = await ensureDefaultTenant(connection);
+    const adminId = await seedUsers(connection, tenantId);
+    await seedMetrics(connection, adminId, tenantId);
+    await seedWifiScan(connection, adminId, tenantId);
     console.log("Seed completado. Entra con admin@enterprise.local / Admin1234!");
   } finally {
     await connection.end();
@@ -66,8 +69,28 @@ async function ensureSchema(connection) {
   }
 }
 
+/** Crea el tenant por defecto ("Personal") si no existe; devuelve su id. */
+async function ensureDefaultTenant(connection) {
+  const [plans] = await connection.query("SHOW TABLES LIKE 'plans'");
+  if (plans.length > 0) {
+    await connection.query(
+      `INSERT IGNORE INTO plans (slug, name, priceMonthlyCents, currency, limits, isActive)
+       VALUES ('personal', 'Personal', 0, 'COP', '{"maxUsers": 1, "maxDevices": 20}', true),
+              ('pro', 'Pro', NULL, 'COP', '{"maxUsers": 10, "maxDevices": 200}', true)`,
+    );
+  }
+  await connection.query(
+    `INSERT INTO organizations (id, name, slug, planSlug) VALUES (1, 'Personal', 'default', 'personal')
+     ON DUPLICATE KEY UPDATE name = VALUES(name)`,
+  );
+  const [rows] = await connection.query(
+    "SELECT id FROM organizations WHERE slug = 'default' LIMIT 1",
+  );
+  return rows[0].id;
+}
+
 /** Crea el admin y los 2 usuarios si no existen; devuelve el id del admin. */
-async function seedUsers(connection) {
+async function seedUsers(connection, tenantId) {
   const users = [
     {
       openId: "seed-admin",
@@ -106,8 +129,8 @@ async function seedUsers(connection) {
       continue;
     }
     const [result] = await connection.query(
-      "INSERT INTO users (openId, name, email, passwordHash, loginMethod, role) VALUES (?, ?, ?, ?, ?, ?)",
-      [user.openId, user.name, user.email, hashPassword(user.password), user.loginMethod, user.role],
+      "INSERT INTO users (openId, name, email, passwordHash, loginMethod, role, tenantId) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [user.openId, user.name, user.email, hashPassword(user.password), user.loginMethod, user.role, tenantId],
     );
     console.log(`Usuario ${user.email} creado.`);
     if (user.role === "admin") adminId = result.insertId;
@@ -116,7 +139,7 @@ async function seedUsers(connection) {
 }
 
 /** 3 métricas KPI de ejemplo; no se duplican si ya existen. */
-async function seedMetrics(connection, adminId) {
+async function seedMetrics(connection, adminId, tenantId) {
   const metrics = [
     {
       metricName: "total_redes",
@@ -148,15 +171,15 @@ async function seedMetrics(connection, adminId) {
     );
     if (existing.length > 0) continue;
     await connection.query(
-      "INSERT INTO dashboard_metrics (userId, metricName, metricType, value, label, description) VALUES (?, ?, ?, ?, ?, ?)",
-      [adminId, metric.metricName, metric.metricType, metric.value, metric.label, metric.description],
+      "INSERT INTO dashboard_metrics (userId, tenantId, metricName, metricType, value, label, description) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [adminId, tenantId, metric.metricName, metric.metricType, metric.value, metric.label, metric.description],
     );
   }
   console.log("Métricas de ejemplo listas.");
 }
 
 /** 1 escaneo WiFi de ejemplo con 13 canales y 1 predicción. */
-async function seedWifiScan(connection, adminId) {
+async function seedWifiScan(connection, adminId, tenantId) {
   const [existing] = await connection.query(
     "SELECT id FROM wifi_scans WHERE userId = ? LIMIT 1",
     [adminId],
@@ -173,9 +196,9 @@ async function seedWifiScan(connection, adminId) {
 
   const [scan] = await connection.query(
     `INSERT INTO wifi_scans
-       (userId, timestamp, saturacionGeneral, ocupacionEspectral, perdidaPaquetes, totalRedes, tendenciaIA, canalOptimo)
-     VALUES (?, NOW(), ?, ?, ?, ?, ?, ?)`,
-    [adminId, saturation, Math.min(100, saturation * 1.2), 6, totalNetworks, 1, 6],
+       (userId, tenantId, timestamp, saturacionGeneral, ocupacionEspectral, perdidaPaquetes, totalRedes, tendenciaIA, canalOptimo)
+     VALUES (?, ?, NOW(), ?, ?, ?, ?, ?, ?)`,
+    [adminId, tenantId, saturation, Math.min(100, saturation * 1.2), 6, totalNetworks, 1, 6],
   );
   const scanId = scan.insertId;
 
@@ -199,10 +222,11 @@ async function seedWifiScan(connection, adminId) {
 
   await connection.query(
     `INSERT INTO wifi_predictions
-       (userId, timestamp, saturacionPredicha, riesgoAnomalia, canalOptimoPredicho, analisisPrediccion, confianza)
-     VALUES (?, NOW(), ?, ?, ?, ?, ?)`,
+       (userId, tenantId, timestamp, saturacionPredicha, riesgoAnomalia, canalOptimoPredicho, analisisPrediccion, confianza)
+     VALUES (?, ?, NOW(), ?, ?, ?, ?, ?)`,
     [
       adminId,
+      tenantId,
       saturation,
       36,
       6,

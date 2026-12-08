@@ -8,7 +8,9 @@ describe("local network inventory schema repair", () => {
     const content = fs.readFileSync(scriptPath, "utf8");
 
     expect(content).toContain("CREATE TABLE \\`network_devices\\`");
-    expect(content).toContain("network_devices_owner_mac_unique");
+    // Unicidad de MAC por tenant (multi-tenant, migración 0009), no por dueño.
+    expect(content).toContain("network_devices_tenant_mac_unique");
+    expect(content).toContain("tenantId");
     expect(content).toContain("router_arp");
     expect(content).not.toContain("DROP TABLE");
   });

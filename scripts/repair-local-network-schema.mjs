@@ -23,6 +23,7 @@ if (!databaseUrl) {
         CREATE TABLE \`network_devices\` (
           \`id\` int NOT NULL AUTO_INCREMENT,
           \`ownerId\` int NOT NULL,
+          \`tenantId\` int NOT NULL,
           \`displayName\` varchar(160) NOT NULL,
           \`ipAddress\` varchar(45) DEFAULT NULL,
           \`macAddress\` varchar(32) NOT NULL,
@@ -36,10 +37,12 @@ if (!databaseUrl) {
           \`createdAt\` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
           \`updatedAt\` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           PRIMARY KEY (\`id\`),
-          UNIQUE KEY \`network_devices_owner_mac_unique\` (\`ownerId\`, \`macAddress\`),
+          UNIQUE KEY \`network_devices_tenant_mac_unique\` (\`tenantId\`, \`macAddress\`),
           KEY \`network_devices_ownerId_idx\` (\`ownerId\`),
+          KEY \`network_devices_tenantId_idx\` (\`tenantId\`),
           KEY \`network_devices_lastSeen_idx\` (\`lastSeen\`),
-          CONSTRAINT \`network_devices_ownerId_users_id_fk\` FOREIGN KEY (\`ownerId\`) REFERENCES \`users\` (\`id\`)
+          CONSTRAINT \`network_devices_ownerId_users_id_fk\` FOREIGN KEY (\`ownerId\`) REFERENCES \`users\` (\`id\`),
+          CONSTRAINT \`network_devices_tenantId_organizations_id_fk\` FOREIGN KEY (\`tenantId\`) REFERENCES \`organizations\` (\`id\`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
       `);
       console.log("Created network_devices table and indexes without modifying existing data.");

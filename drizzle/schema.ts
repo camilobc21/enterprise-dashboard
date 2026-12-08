@@ -21,13 +21,78 @@ export const users = mysqlTable("users", {
   passwordHash: varchar("passwordHash", { length: 255 }),
   loginMethod: varchar("loginMethod", { length: 64 }),
   role: mysqlEnum("role", ["user", "admin"]).default("user").notNull(),
+  /**
+   * Consentimiento Ley 1581 de 2012: fecha y hora en que el titular aceptó
+   * la política de privacidad al registrarse. NULL en cuentas creadas antes
+   * de esta columna (registro previo a la Ley 1581): esas cuentas no tienen
+   * consentimiento registrado y deben aceptarla al volver a iniciar sesión
+   * (ver privacy.ts `acceptPolicy`). Sin aceptación no se crea la cuenta.
+   */
+  privacyPolicyAcceptedAt: timestamp("privacyPolicyAcceptedAt"),
+  /** Tenant al que pertenece el usuario (multi-tenant, migración 0009). */
+  tenantId: int("tenantId").notNull().references(() => organizations.id),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
-});
+}, (table) => ({
+  tenantIdIdx: index("users_tenantId_idx").on(table.tenantId),
+}));
 
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
+
+/**
+ * Multi-tenant, base (2026-12-07, P2-4): cada usuario pertenece a una
+ * organización (tenant). El tenant por defecto tiene slug "default" y se
+ * crea en la migración 0009; todos los datos existentes se reasignan a él.
+ * El `tenantId` viaja en PublicUser y en el contexto tRPC, y cada consulta
+ * de datos de usuario filtra por él además de por `userId`.
+ */
+export const DEFAULT_TENANT_SLUG = "default";
+export const DEFAULT_TENANT_NAME = "Personal";
+
+/**
+ * Catálogo mínimo de planes (esqueleto de facturación, 2026-12-07).
+ * Solo describe los planes; NO hay cobro implementado: no hay Stripe ni
+ * ninguna pasarela, y `priceMonthlyCents` en null significa "precio por
+ * definir". Ver docs/billing.md.
+ */
+export const plans = mysqlTable("plans", {
+  id: int("id").autoincrement().primaryKey(),
+  /** Clave estable del plan ("personal", "pro"). Referenciada por organizations.planSlug. */
+  slug: varchar("slug", { length: 64 }).notNull().unique(),
+  name: varchar("name", { length: 120 }).notNull(),
+  /** Precio mensual en centavos de la moneda; null = precio por definir. */
+  priceMonthlyCents: int("priceMonthlyCents"),
+  currency: varchar("currency", { length: 3 }).default("COP").notNull(),
+  /** Límites del plan en JSON (p. ej. {"maxUsers": 5, "maxDevices": 20}); null = sin límite definido. */
+  limits: json("limits"),
+  isActive: boolean("isActive").default(true).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type Plan = typeof plans.$inferSelect;
+export type InsertPlan = typeof plans.$inferInsert;
+
+/**
+ * Organizaciones (tenants). Un tenant agrupa usuarios y todos sus datos
+ * (dispositivos, escaneos WiFi, documentos, métricas, notificaciones...).
+ * El aislamiento se hace filtrando por `tenantId` en cada consulta.
+ */
+export const organizations = mysqlTable("organizations", {
+  id: int("id").autoincrement().primaryKey(),
+  name: varchar("name", { length: 160 }).notNull(),
+  /** Slug único y estable ("default" para el tenant por defecto). */
+  slug: varchar("slug", { length: 64 }).notNull().unique(),
+  /** Plan contratado; referencia al catálogo `plans` por slug. */
+  planSlug: varchar("planSlug", { length: 64 }).default("personal").notNull().references(() => plans.slug),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type Organization = typeof organizations.$inferSelect;
+export type InsertOrganization = typeof organizations.$inferInsert;
 
 /**
  * Sesiones JWT revocadas (auditoría 2026-12-07, §4.5: las sesiones de 1 año
@@ -56,6 +121,7 @@ export type InsertRevokedSession = typeof revokedSessions.$inferInsert;
 export const dashboardMetrics = mysqlTable("dashboard_metrics", {
   id: int("id").autoincrement().primaryKey(),
   userId: int("userId").notNull().references(() => users.id),
+  tenantId: int("tenantId").notNull().references(() => organizations.id),
   metricName: varchar("metricName", { length: 255 }).notNull(),
   metricType: mysqlEnum("metricType", ["kpi", "chart", "statistic"]).notNull(),
   value: decimal("value", { precision: 18, scale: 2 }),
@@ -66,6 +132,7 @@ export const dashboardMetrics = mysqlTable("dashboard_metrics", {
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 }, (table) => ({
   userIdIdx: index("dashboard_metrics_userId_idx").on(table.userId),
+  tenantIdIdx: index("dashboard_metrics_tenantId_idx").on(table.tenantId),
   metricNameIdx: index("dashboard_metrics_metricName_idx").on(table.metricName),
 }));
 
@@ -102,6 +169,7 @@ export type InsertAuditLog = typeof auditLogs.$inferInsert;
 export const notifications = mysqlTable("notifications", {
   id: int("id").autoincrement().primaryKey(),
   userId: int("userId").notNull().references(() => users.id),
+  tenantId: int("tenantId").notNull().references(() => organizations.id),
   title: varchar("title", { length: 255 }).notNull(),
   message: text("message").notNull(),
   type: mysqlEnum("type", ["info", "success", "warning", "error"]).default("info").notNull(),
@@ -112,6 +180,7 @@ export const notifications = mysqlTable("notifications", {
   readAt: timestamp("readAt"),
 }, (table) => ({
   userIdIdx: index("notifications_userId_idx").on(table.userId),
+  tenantIdIdx: index("notifications_tenantId_idx").on(table.tenantId),
   isReadIdx: index("notifications_isRead_idx").on(table.isRead),
 }));
 
@@ -124,6 +193,7 @@ export type InsertNotification = typeof notifications.$inferInsert;
 export const documents = mysqlTable("documents", {
   id: int("id").autoincrement().primaryKey(),
   userId: int("userId").notNull().references(() => users.id),
+  tenantId: int("tenantId").notNull().references(() => organizations.id),
   fileName: varchar("fileName", { length: 255 }).notNull(),
   fileKey: varchar("fileKey", { length: 512 }).notNull(),
   fileUrl: varchar("fileUrl", { length: 2048 }).notNull(),
@@ -136,6 +206,7 @@ export const documents = mysqlTable("documents", {
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 }, (table) => ({
   userIdIdx: index("documents_userId_idx").on(table.userId),
+  tenantIdIdx: index("documents_tenantId_idx").on(table.tenantId),
   isPublicIdx: index("documents_isPublic_idx").on(table.isPublic),
 }));
 
@@ -149,6 +220,7 @@ export type InsertDocument = typeof documents.$inferInsert;
 export const networkDevices = mysqlTable("network_devices", {
   id: int("id").autoincrement().primaryKey(),
   ownerId: int("ownerId").notNull().references(() => users.id),
+  tenantId: int("tenantId").notNull().references(() => organizations.id),
   displayName: varchar("displayName", { length: 160 }).notNull(),
   ipAddress: varchar("ipAddress", { length: 45 }),
   macAddress: varchar("macAddress", { length: 32 }).notNull(),
@@ -163,8 +235,12 @@ export const networkDevices = mysqlTable("network_devices", {
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 }, (table) => ({
   ownerIdIdx: index("network_devices_ownerId_idx").on(table.ownerId),
+  tenantIdIdx: index("network_devices_tenantId_idx").on(table.tenantId),
   lastSeenIdx: index("network_devices_lastSeen_idx").on(table.lastSeen),
-  ownerMacUnique: uniqueIndex("network_devices_owner_mac_unique").on(table.ownerId, table.macAddress),
+  // Unicidad de MAC por tenant (antes por dueño): el mismo dispositivo no
+  // se duplica dentro de un tenant, pero dos tenants distintos sí pueden
+  // registrar la misma MAC (p. ej. dos redes con el mismo router).
+  tenantMacUnique: uniqueIndex("network_devices_tenant_mac_unique").on(table.tenantId, table.macAddress),
 }));
 
 export type NetworkDevice = typeof networkDevices.$inferSelect;
@@ -231,6 +307,7 @@ export type InsertAIProviderConfig = typeof aiProviderConfigs.$inferInsert;
 export const crudRecords = mysqlTable("crud_records", {
   id: int("id").autoincrement().primaryKey(),
   userId: int("userId").notNull().references(() => users.id),
+  tenantId: int("tenantId").notNull().references(() => organizations.id),
   recordType: varchar("recordType", { length: 255 }).notNull(),
   title: varchar("title", { length: 255 }).notNull(),
   description: text("description"),
@@ -242,6 +319,7 @@ export const crudRecords = mysqlTable("crud_records", {
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 }, (table) => ({
   userIdIdx: index("crud_records_userId_idx").on(table.userId),
+  tenantIdIdx: index("crud_records_tenantId_idx").on(table.tenantId),
   recordTypeIdx: index("crud_records_recordType_idx").on(table.recordType),
   statusIdx: index("crud_records_status_idx").on(table.status),
 }));
@@ -255,6 +333,7 @@ export type InsertCRUDRecord = typeof crudRecords.$inferInsert;
 export const wifiScans = mysqlTable("wifi_scans", {
   id: int("id").autoincrement().primaryKey(),
   userId: int("userId").notNull().references(() => users.id),
+  tenantId: int("tenantId").notNull().references(() => organizations.id),
   timestamp: timestamp("timestamp").defaultNow().notNull(),
   saturacionGeneral: decimal("saturacionGeneral", { precision: 5, scale: 2 }).notNull(),
   ocupacionEspectral: decimal("ocupacionEspectral", { precision: 5, scale: 2 }).notNull(),
@@ -265,6 +344,7 @@ export const wifiScans = mysqlTable("wifi_scans", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 }, (table) => ({
   userIdIdx: index("wifi_scans_userId_idx").on(table.userId),
+  tenantIdIdx: index("wifi_scans_tenantId_idx").on(table.tenantId),
   timestampIdx: index("wifi_scans_timestamp_idx").on(table.timestamp),
 }));
 
@@ -299,6 +379,7 @@ export type InsertWiFiChannel = typeof wifiChannels.$inferInsert;
 export const wifiAlerts = mysqlTable("wifi_alerts", {
   id: int("id").autoincrement().primaryKey(),
   userId: int("userId").notNull().references(() => users.id),
+  tenantId: int("tenantId").notNull().references(() => organizations.id),
   scanId: int("scanId").references(() => wifiScans.id),
   timestamp: timestamp("timestamp").defaultNow().notNull(),
   tipo: mysqlEnum("tipo", ["saturacion", "perdida", "ocupacion", "interferencia", "anomalia"]).notNull(),
@@ -309,6 +390,7 @@ export const wifiAlerts = mysqlTable("wifi_alerts", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 }, (table) => ({
   userIdIdx: index("wifi_alerts_userId_idx").on(table.userId),
+  tenantIdIdx: index("wifi_alerts_tenantId_idx").on(table.tenantId),
   timestampIdx: index("wifi_alerts_timestamp_idx").on(table.timestamp),
 }));
 
@@ -321,6 +403,7 @@ export type InsertWiFiAlert = typeof wifiAlerts.$inferInsert;
 export const wifiPredictions = mysqlTable("wifi_predictions", {
   id: int("id").autoincrement().primaryKey(),
   userId: int("userId").notNull().references(() => users.id),
+  tenantId: int("tenantId").notNull().references(() => organizations.id),
   timestamp: timestamp("timestamp").defaultNow().notNull(),
   saturacionPredicha: decimal("saturacionPredicha", { precision: 5, scale: 2 }).notNull(),
   riesgoAnomalia: decimal("riesgoAnomalia", { precision: 5, scale: 2 }).notNull(),
@@ -330,6 +413,7 @@ export const wifiPredictions = mysqlTable("wifi_predictions", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 }, (table) => ({
   userIdIdx: index("wifi_predictions_userId_idx").on(table.userId),
+  tenantIdIdx: index("wifi_predictions_tenantId_idx").on(table.tenantId),
   timestampIdx: index("wifi_predictions_timestamp_idx").on(table.timestamp),
 }));
 
@@ -337,7 +421,15 @@ export type WiFiPrediction = typeof wifiPredictions.$inferSelect;
 export type InsertWiFiPrediction = typeof wifiPredictions.$inferInsert;
 
 // Relations
-export const usersRelations = relations(users, ({ many }) => ({
+export const organizationsRelations = relations(organizations, ({ many }) => ({
+  users: many(users),
+}));
+
+export const usersRelations = relations(users, ({ one, many }) => ({
+  organization: one(organizations, {
+    fields: [users.tenantId],
+    references: [organizations.id],
+  }),
   dashboardMetrics: many(dashboardMetrics),
   auditLogs: many(auditLogs),
   notifications: many(notifications),

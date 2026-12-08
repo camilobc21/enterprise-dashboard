@@ -87,6 +87,34 @@ En el servicio web, `FLASK_API_URL` debe ser esa misma URL pública del
 servicio Flask. Si decides no desplegar Flask, el resto del dashboard
 funciona, pero el módulo WiFi queda desactivado.
 
+## Paso 8: Backups y purga programados (Cron Jobs)
+
+Los scripts ya existen (`scripts/backup-mysql.sh`, retención 7 días, y
+`scripts/purge-old-scans.py`, retención 90 días), pero un Web Service de
+Render no ejecuta cron: hacen falta Cron Jobs aparte (plan de pago; el
+plan gratuito no los incluye).
+
+1. **Purga de sesiones revocadas: ya cubierta, sin hacer nada.** Corre
+   dentro del servicio web Node cada 24 h
+   (`server/_core/sessionCleanup.ts`): borra de `revoked_sessions` las
+   filas cuya sesión ya caducó. Ninguna fila sobrevive más de 7 días
+   + 24 h.
+2. **Backup diario 03:00 y purga de escaneos domingos 04:00:** crea dos
+   Cron Jobs (*New + → Cron Job*) con la imagen de mantenimiento del
+   repo. En `render.yaml` hay un bloque comentado al final con la
+   definición lista para descomentar (servicios
+   `enterprise-dashboard-backup` y `enterprise-dashboard-purge-scans`,
+   `env: docker`, `dockerfilePath: ./Dockerfile.maintenance`). Ambos
+   necesitan las mismas `DATABASE_URL`, `MYSQL_HOST`, `MYSQL_USER`,
+   `MYSQL_PASSWORD` y `MYSQL_DATABASE` que los servicios web.
+3. **Ojo con dónde queda el backup en Render:** los Cron Jobs no
+   comparten disco con el Web Service y su `BACKUP_DIR` es efímero. Un
+   dump que solo vive en el Cron Job no es una copia de seguridad: súbelo
+   a un almacenamiento externo (p. ej. un bucket S3) o activa los backups
+   automáticos del propio proveedor MySQL (Aiven, PlanetScale y RDS los
+   ofrecen). En Docker Compose este problema no existe porque `./backups`
+   es un montaje del host (ver `docs/backups-y-purga.md`).
+
 ## Troubleshooting
 
 ### Error: "Build failed"

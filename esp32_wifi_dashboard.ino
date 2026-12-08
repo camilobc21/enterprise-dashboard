@@ -5,12 +5,28 @@
  * de tu computador por la red local.
  *
  * Librerías requeridas en Arduino IDE:
- *   - ESP32 by Espressif Systems (núcleo Arduino 3.x recomendado, ESP-IDF 5.x;
+ *   - ESP32 by Espressif Systems, núcleo Arduino **3.3.13** (ESP-IDF 5.5;
  *     el watchdog usa la API de ESP-IDF 5 y el código incluye la variante
  *     antigua para el núcleo 2.x / ESP-IDF 4.x)
- *   - ArduinoJson 6.x o 7.x (ver TODO en sendScanToFlask sobre la migración a v7)
+ *   - ArduinoJson **7.x** (7.4.3 verificado; se usa JsonDocument, la API de v7)
+ *   - ArduinoOTA (incluida en el núcleo ESP32, sin instalación aparte)
  *
- * Antes de cargar el programa cambia WIFI_SSID, WIFI_PASSWORD, API_URL y API_KEY.
+ * Placa: ESP32 Dev Module (FQBN esp32:esp32:esp32).
+ *
+ * COMPILADO 2026-12-07 con arduino-cli 1.6.0 + núcleo ESP32 3.3.13 +
+ * ArduinoJson 7.4.3: OK, sin errores y sin warnings (ni con --warnings all).
+ * Programa: 1.128.495 bytes (86% de 1.310.720); RAM global: 54.300 bytes
+ * (16% de 327.680). Binario: esp32_wifi_dashboard.ino.bin (1.128.640 bytes).
+ * Ver docs/firmware.md para el registro completo.
+ * PENDIENTE DE VERIFICAR EN HARDWARE: el binario no se ha cargado en un
+ * ESP32 real. Antes de usarlo, comprueba que el watchdog no reinicie el
+ * equipo durante escaneos, POST lentos o una actualización OTA.
+ *
+ * OTA (ArduinoOTA, auditoría A10): actualización por WiFi sin cable USB.
+ * Por seguridad viene DESACTIVADA hasta que pongas una contraseña en
+ * OTA_PASSWORD (sin contraseña, cualquiera en tu red podría reprogramar
+ * el ESP32). Con contraseña puesta, el ESP32 aparece en Arduino IDE como
+ * puerto de red con el nombre de OTA_HOSTNAME.
  *
  * Comportamiento (auditorías 2026-12-07, hallazgos I3/I4/I5 y C-E10/A10):
  *   - Reconexión WiFi NO bloqueante: máquina de estados con millis() y
@@ -26,17 +42,14 @@
  *   - Reintentos del POST: hasta 3 reintentos con espera creciente
  *     (1 s, 3 s, 5 s). Los errores 4xx no se reintentan (una clave
  *     incorrecta no se arregla sola) y todo fallo queda registrado por Serial.
- *
- * PENDIENTE DE VERIFICAR EN HARDWARE: este archivo no se pudo compilar aquí
- * (no hay toolchain ESP32 en este entorno). Antes de usarlo, compílalo en
- * Arduino IDE para tu placa y comprueba que el watchdog no reinicie el
- * equipo durante escaneos o POST lentos.
+ *   - OTA: ver arriba; durante una actualización no se escanea ni se envía.
  */
 
 #include <Arduino.h>
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
+#include <ArduinoOTA.h>
 #include <time.h>
 #include <esp_task_wdt.h>
 #include <esp_idf_version.h>
@@ -79,6 +92,16 @@ const uint8_t WIFI_BACKOFF_STEPS = 3;
 const uint8_t POST_MAX_RETRIES = 3;
 const unsigned long POST_RETRY_DELAYS_MS[] = {1000UL, 3000UL, 5000UL};
 
+// OTA por WiFi (ArduinoOTA, auditoría A10).
+// OTA_PASSWORD es la contraseña que pedirá Arduino IDE al actualizar por
+// red. Mientras siga en el valor de ejemplo (o vacía), la OTA NO se inicia:
+// sin contraseña, cualquiera en la red local podría reprogramar el ESP32.
+// Pon una contraseña propia antes de usar la OTA y no la subas al repo.
+// OTA_HOSTNAME es el nombre con el que el ESP32 aparece como puerto de red
+// en Arduino IDE (Tools > Port); si lo dejas vacío se usa el ID del chip.
+const char* OTA_PASSWORD = "CAMBIA_LA_CLAVE_OTA";
+const char* OTA_HOSTNAME = "";  // vacío = usar el ID del dispositivo
+
 unsigned long lastScanAt = 0;
 
 // --- Estado de la máquina de estados WiFi (todo no bloqueante) ---
@@ -88,6 +111,8 @@ unsigned long wifiAttemptStartedAt = 0;
 unsigned long wifiNextAttemptAt = 0;    // no reintentar antes de este millis()
 uint8_t wifiRetryCount = 0;             // intentos fallidos seguidos
 bool ntpConfigured = false;             // configTime() ya se llamó tras conectar
+bool otaStarted = false;                // ArduinoOTA.begin() ya se llamó
+bool otaUpdating = false;               // hay una actualización OTA en curso
 
 String encryptionName(wifi_auth_mode_t mode) {
   switch (mode) {
@@ -106,7 +131,8 @@ String encryptionName(wifi_auth_mode_t mode) {
 String makeDeviceId() {
   uint64_t chipId = ESP.getEfuseMac();
   char id[17];
-  snprintf(id, sizeof(id), "%04X%08X",
+  // %08lX: en ESP32 uint32_t es unsigned long (no unsigned int).
+  snprintf(id, sizeof(id), "%04X%08lX",
            static_cast<uint16_t>(chipId >> 32),
            static_cast<uint32_t>(chipId));
   return String("esp32-") + id;
@@ -181,6 +207,51 @@ bool getRealTime(time_t &epochOut, char *isoBuf, size_t isoBufSize) {
   return true;
 }
 
+// --------------------------- OTA ---------------------------
+// Inicia ArduinoOTA tras la primera conexión WiFi. Sin contraseña
+// configurada no hace nada (ver OTA_PASSWORD): la OTA queda desactivada
+// y el comportamiento es idéntico al de antes. Solo se llama una vez.
+void initOta() {
+  if (otaStarted) {
+    return;
+  }
+  if (OTA_PASSWORD == nullptr || OTA_PASSWORD[0] == '\0' ||
+      String(OTA_PASSWORD) == "CAMBIA_LA_CLAVE_OTA") {
+    Serial.println("OTA desactivada: pon una contraseña en OTA_PASSWORD para activarla.");
+    otaStarted = true;  // no reintentarlo en cada reconexión
+    return;
+  }
+  const String hostname =
+      (OTA_HOSTNAME != nullptr && OTA_HOSTNAME[0] != '\0')
+          ? String(OTA_HOSTNAME)
+          : makeDeviceId();
+  ArduinoOTA.setHostname(hostname.c_str());
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+  ArduinoOTA.onStart([]() {
+    otaUpdating = true;  // pausa escaneos y envíos durante la actualización
+    esp_task_wdt_reset();
+    const String type = (ArduinoOTA.getCommand() == U_FLASH) ? "firmware" : "filesystem";
+    Serial.printf("OTA: actualizando %s...\n", type.c_str());
+  });
+  ArduinoOTA.onEnd([]() {
+    otaUpdating = false;
+    Serial.println("OTA: actualización terminada. Reiniciando...");
+  });
+  ArduinoOTA.onProgress([](unsigned int done, unsigned int total) {
+    esp_task_wdt_reset();  // la escritura flash es lenta; no dejar que el
+                           // watchdog reinicie el equipo a mitad de la OTA
+    Serial.printf("OTA: %u%% (%u/%u bytes)\n", done * 100 / total, done, total);
+  });
+  ArduinoOTA.onError([](ota_error_t error) {
+    otaUpdating = false;
+    Serial.printf("OTA: error %u (ver ArduinoOTA.h: ota_error_t).\n", error);
+  });
+  ArduinoOTA.begin();
+  otaStarted = true;
+  Serial.printf("OTA activa. Puerto de red: %s (contraseña configurada).\n",
+                hostname.c_str());
+}
+
 // --------------------------- WiFi no bloqueante ---------------------------
 // Máquina de estados con millis(): llama a wifiMaintain() desde loop() en
 // cada iteración. Nunca bloquea: si no hay WiFi, devuelve false enseguida
@@ -199,6 +270,7 @@ bool wifiMaintain() {
       Serial.print("Gateway: ");
       Serial.println(WiFi.gatewayIP());
       startNtpSync();
+      initOta();
     }
     return true;
   }
@@ -308,17 +380,13 @@ void sendScanToFlask() {
   const uint16_t count = min<uint16_t>(networkCount, MAX_NETWORKS_TO_SEND);
   Serial.printf("Redes encontradas: %d. Enviando: %u.\n", networkCount, count);
 
-  // TODO (ArduinoJson 7, auditoría I3): migrar a JsonDocument, que es la
-  // API de ArduinoJson 7 y crece según el uso real en vez de reservar
-  // 32 KB fijos (riesgo de fragmentación de RAM):
-  //   JsonDocument payload;   // requiere ArduinoJson >= 7.0.0
-  //   payload["device_id"] = ...;  // el resto del código no cambia
-  // NO se hizo aquí: sin toolchain ESP32 en este entorno no se puede
-  // compilar para comprobarlo, y JsonDocument no existe en ArduinoJson 6
-  // (rompería a quien tenga la v6 instalada). DynamicJsonDocument sigue
-  // compilando en ArduinoJson 7 como alias obsoleto.
-  // El tamaño permite enviar hasta 50 redes con sus metadatos.
-  DynamicJsonDocument payload(32768);
+  // ArduinoJson 7 (auditoría I3, migrado 2026-12-07): JsonDocument crece
+  // según el uso real en vez de reservar 32 KB fijos (menos fragmentación
+  // de RAM que el DynamicJsonDocument(32768) de v6). Requiere ArduinoJson
+  // >= 7.0.0. El resto del código no cambia: la API de asignación y de
+  // serializeJson() es la misma; createNestedArray/createNestedObject se
+  // sustituyen por sus equivalentes de v7, to<JsonArray>() y add<JsonObject>().
+  JsonDocument payload;
   payload["device_id"] = makeDeviceId();
   payload["source"] = "esp32";
   payload["ip_address"] = WiFi.localIP().toString();
@@ -339,9 +407,9 @@ void sendScanToFlask() {
   }
   payload["network_count"] = networkCount;
 
-  JsonArray networks = payload.createNestedArray("networks");
+  JsonArray networks = payload["networks"].to<JsonArray>();
   for (uint16_t i = 0; i < count; i++) {
-    JsonObject network = networks.createNestedObject();
+    JsonObject network = networks.add<JsonObject>();
     network["ssid"] = WiFi.SSID(i);
     network["bssid"] = WiFi.BSSIDstr(i);
     network["rssi"] = WiFi.RSSI(i);
@@ -373,7 +441,11 @@ void loop() {
   const bool connected = wifiMaintain();
   esp_task_wdt_reset();
 
-  if (connected && millis() - lastScanAt >= SCAN_INTERVAL_MS) {
+  if (connected && otaStarted) {
+    ArduinoOTA.handle();  // atiende peticiones OTA (no hace nada si no hay)
+  }
+
+  if (connected && !otaUpdating && millis() - lastScanAt >= SCAN_INTERVAL_MS) {
     sendScanToFlask();
     lastScanAt = millis();
   }

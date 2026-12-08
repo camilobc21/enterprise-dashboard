@@ -1,5 +1,6 @@
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { trpc } from "@/lib/trpc";
@@ -19,6 +20,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const isRegister = mode === "register";
   const isSubmitting = login.isPending || register.isPending;
@@ -34,7 +36,14 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
 
     try {
       if (isRegister) {
-        await register.mutateAsync({ name, email, password });
+        // Sin consentimiento no se llama al servidor: además estrecha
+        // `privacyAccepted` a `true` para el tipo del input de registro
+        // (Ley 1581, art. 9).
+        if (!privacyAccepted) {
+          toast.error("Debes aceptar la política de privacidad para crear tu cuenta.");
+          return;
+        }
+        await register.mutateAsync({ name, email, password, privacyAccepted });
         toast.success("Cuenta creada. Bienvenido al dashboard.");
       } else {
         await login.mutateAsync({ email, password });
@@ -122,6 +131,23 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
                   </button>
                 </div>
               </div>
+              {isRegister && (
+                <div className="flex items-start gap-3">
+                  <Checkbox
+                    id="privacy"
+                    checked={privacyAccepted}
+                    onCheckedChange={(checked) => setPrivacyAccepted(checked === true)}
+                    className="mt-0.5 border-slate-600 bg-slate-900 data-[state=checked]:border-blue-500 data-[state=checked]:bg-blue-600"
+                  />
+                  <Label htmlFor="privacy" className="text-sm font-normal leading-5 text-slate-300">
+                    He leído y acepto la{" "}
+                    <Link href="/privacidad" className="font-medium text-blue-300 underline hover:text-blue-200">
+                      política de privacidad (Ley 1581 de 2012)
+                    </Link>
+                    . Sin aceptarla no se puede crear la cuenta.
+                  </Label>
+                </div>
+              )}
               <Button type="submit" className="w-full bg-blue-600 text-white hover:bg-blue-500" disabled={isSubmitting}>
                 {isSubmitting ? "Procesando…" : isRegister ? "Crear cuenta" : "Iniciar sesión"}
               </Button>
@@ -131,6 +157,11 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
               {isRegister ? "¿Ya tienes una cuenta?" : "¿Aún no tienes una cuenta?"}{" "}
               <Link href={isRegister ? "/login" : "/register"} className="font-medium text-blue-300 transition-colors hover:text-blue-200">
                 {isRegister ? "Inicia sesión" : "Regístrate"}
+              </Link>
+            </p>
+            <p className="mt-3 text-center text-xs text-slate-500">
+              <Link href="/privacidad" className="transition-colors hover:text-slate-300">
+                Política de privacidad (Ley 1581 de 2012)
               </Link>
             </p>
           </div>

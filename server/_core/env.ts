@@ -51,6 +51,22 @@ const envSchema = z.object({
       .enum(["trace", "debug", "info", "warn", "error", "fatal"])
       .optional()
   ),
+  // Opcional: URL de Redis para el rate limiting compartido entre
+  // instancias (server/_core/rateLimit.ts). Sin ella, el limitador usa
+  // memoria por proceso y avisa al arrancar. Si está definida debe ser
+  // una URL redis:// o rediss://; si no, el arranque aborta aquí en
+  // vez de fallar después con un error de conexión confuso.
+  REDIS_URL: z
+    .string()
+    .trim()
+    .refine(
+      (value) =>
+        value === "" ||
+        value.startsWith("redis://") ||
+        value.startsWith("rediss://"),
+      "REDIS_URL debe ser una URL redis:// o rediss:// (p. ej. redis://localhost:6379/0)",
+    )
+    .optional(),
 });
 
 export function validateEnv(): void {

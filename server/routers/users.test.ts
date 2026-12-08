@@ -1,8 +1,9 @@
 import type { TrpcContext } from "../_core/context";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const dbMocks = vi.hoisted(() => ({
   countRegisteredAdmins: vi.fn(),
+  createAuditLog: vi.fn(),
   deleteUser: vi.fn(),
   getAllUsers: vi.fn(),
   getUserById: vi.fn(),
@@ -22,6 +23,7 @@ function makeUser(overrides: Partial<NonNullable<TrpcContext["user"]>> = {}) {
     passwordHash: "stored-hash",
     loginMethod: "email_password",
     role: "admin" as const,
+    tenantId: 1,
     createdAt: new Date(),
     updatedAt: new Date(),
     lastSignedIn: new Date(),
@@ -36,6 +38,8 @@ function createContext(user = makeUser()): TrpcContext {
     res: {} as TrpcContext["res"],
   };
 }
+
+beforeEach(() => vi.clearAllMocks());
 
 describe("users role management", () => {
   it("rejects role management requests from non-admin users", async () => {
@@ -77,5 +81,23 @@ describe("users role management", () => {
       role: "admin",
     });
     expect(dbMocks.updateUserRole).toHaveBeenCalledWith(2, "admin");
+  });
+
+  it("lists only the users of the administrator's tenant", async () => {
+    dbMocks.getAllUsers.mockResolvedValue([]);
+    const caller = usersRouter.createCaller(createContext(makeUser({ tenantId: 2 })));
+
+    await expect(caller.getAll()).resolves.toEqual([]);
+    expect(dbMocks.getAllUsers).toHaveBeenCalledWith(2, 50, 0);
+  });
+
+  it("forbids an administrator from managing a user of another tenant", async () => {
+    dbMocks.getUserById.mockResolvedValue(makeUser({ id: 2, role: "user", tenantId: 2 }));
+    const caller = usersRouter.createCaller(createContext());
+
+    await expect(caller.updateRole({ userId: 2, role: "admin" })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    expect(dbMocks.updateUserRole).not.toHaveBeenCalled();
   });
 });

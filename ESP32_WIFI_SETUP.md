@@ -4,19 +4,22 @@ El firmware está en el archivo [`esp32_wifi_dashboard.ino`](./esp32_wifi_dashbo
 
 ## 1. Requisitos
 
-Necesitas un ESP32 compatible, Arduino IDE, el paquete **ESP32 by Espressif Systems** (núcleo Arduino 3.x recomendado, ESP-IDF 5.x: el watchdog usa su API; en el núcleo 2.x el código incluye la variante antigua) y la librería **ArduinoJson 6.x o 7.x**. En Arduino IDE puedes instalar ArduinoJson desde `Sketch > Include Library > Manage Libraries`.
+Necesitas un ESP32 compatible, Arduino IDE (o `arduino-cli`), el paquete **ESP32 by Espressif Systems** núcleo Arduino **3.3.13** (ESP-IDF 5.5: el watchdog usa su API; en el núcleo 2.x el código incluye la variante antigua) y la librería **ArduinoJson 7.x** (7.4.3 verificado). **ArduinoOTA** viene incluida en el núcleo ESP32, sin instalación aparte. En Arduino IDE puedes instalar ArduinoJson desde `Sketch > Include Library > Manage Libraries`.
 
-En `Tools > Board` selecciona el modelo correcto, por ejemplo `ESP32 Dev Module`. Selecciona también el puerto COM que corresponda al ESP32 y una velocidad de carga de 115200 baudios.
+En `Tools > Board` selecciona el modelo correcto: **`ESP32 Dev Module`**. Selecciona también el puerto COM que corresponda al ESP32 y una velocidad de carga de 115200 baudios.
+
+Compilación verificada 2026-12-07 (ver [`docs/firmware.md`](./docs/firmware.md)): `arduino-cli compile --fqbn esp32:esp32:esp32` con núcleo 3.3.13 y ArduinoJson 7.4.3 compila sin errores ni warnings: programa 1.128.495 bytes (86%), RAM global 54.300 bytes (16%).
 
 ## 2. Configurar el archivo
 
-Abre `esp32_wifi_dashboard.ino` y cambia estas cuatro constantes:
+Abre `esp32_wifi_dashboard.ino` y cambia estas constantes:
 
 ```cpp
 const char* WIFI_SSID = "NOMBRE_DE_TU_WIFI";
 const char* WIFI_PASSWORD = "CONTRASENA_DE_TU_WIFI";
 const char* API_URL = "http://192.168.1.100:5000/api/scan";
 const char* API_KEY = "CAMBIA_ESTA_CLAVE";
+const char* OTA_PASSWORD = "TU_CLAVE_OTA";  // solo si vas a usar la OTA (ver §9)
 ```
 
 `API_KEY` debe ser el mismo valor que `ESP32_API_KEY` en el `.env` de Flask; sin él, Flask responde `401`. Nunca subas el archivo con la clave real a un repositorio público.
@@ -129,7 +132,8 @@ Respuesta del API: HTTP 201
 - **Watchdog (30 s):** si el programa se cuelga (por ejemplo, en una red que no responde), el ESP32 se reinicia solo y vuelve a escanear. Si ves reinicios repetidos durante POST lentos, el timeout del watchdog del núcleo Arduino puede haber quedado en sus 5 s por defecto: revisa el comentario de `initWatchdog()` en el `.ino`.
 - **Reintentos del POST:** si el envío a Flask falla (sin WiFi, error de conexión o HTTP 5xx), reintenta hasta 3 veces con espera creciente (1 s, 3 s, 5 s) y registra cada fallo por Serial. Los errores HTTP 4xx (401 por clave incorrecta, 400 por JSON inválido) **no** se reintentan. Si tras los 3 intentos sigue fallando, el escaneo se descarta y queda registrado: nunca se pierde en silencio.
 - **Hora real (NTP):** tras conectar, el ESP32 sincroniza la hora con `pool.ntp.org` y la envía como `timestamp_epoch` y `timestamp_iso` (UTC). El servidor Flask usa su propia hora para MySQL.
-- **ArduinoJson 7:** el código usa todavía `DynamicJsonDocument` (ArduinoJson 6), que compila en v7 como alias obsoleto. La migración a `JsonDocument` está documentada como TODO en el `.ino` y queda pendiente de compilar en hardware.
+- **ArduinoJson 7:** el código usa `JsonDocument` (API de ArduinoJson 7, migrado 2026-12-07 desde `DynamicJsonDocument` de v6). Requiere ArduinoJson >= 7.0.0; con la v6 ya no compila.
+- **OTA por WiFi:** con `OTA_PASSWORD` puesta, el ESP32 acepta actualizaciones por red (ver §9). Sin contraseña la OTA está desactivada y el comportamiento es el de siempre.
 
 ## 6. Errores frecuentes
 
@@ -172,3 +176,19 @@ Para programarlo cada domingo a las 04:00 (cron del host, con el `.env` cargado)
 ## 8. Seguridad
 
 El firmware transmite los nombres y metadatos de las redes visibles. Úsalo únicamente en redes propias o con autorización. Para una red no confiable, añade autenticación al endpoint Flask y HTTPS antes de enviar información de producción; esta versión usa HTTP local para facilitar las pruebas con ESP32.
+
+## 9. Actualización OTA (por WiFi, sin cable USB)
+
+1. Pon una contraseña propia en `OTA_PASSWORD` en el `.ino` (mientras siga en `CAMBIA_LA_CLAVE_OTA` la OTA está desactivada).
+2. Carga el programa **una vez por USB** con esa contraseña puesta.
+3. Cuando el ESP32 conecte al WiFi, aparecerá en Arduino IDE en `Tools > Port` como puerto de red con el nombre del dispositivo (por ejemplo `esp32-XXXXXXXXXXXX`; cambia `OTA_HOSTNAME` si quieres otro nombre).
+4. Para actualizar: selecciona ese puerto de red y pulsa Upload como siempre. Arduino IDE pedirá la contraseña de `OTA_PASSWORD`.
+
+Durante la actualización el ESP32 no escanea ni envía nada, y el watchdog se alimenta en cada avance para que no reinicie el equipo a mitad de la escritura flash. Si la OTA falla, el ESP32 sigue con el firmware anterior y lo registra por Serial.
+
+Notas:
+
+- La OTA usa el esquema de particiones por defecto del núcleo ESP32, que ya trae dos particiones de aplicación (necesarias para OTA). No cambies el esquema a `huge_app`: solo tiene una partición de aplicación y la OTA dejaría de funcionar.
+- El programa ocupa el 86% de una partición de aplicación (1.128.495 de 1.310.720 bytes). Si crece por encima del 100%, ni la carga por USB con ese esquema ni la OTA cabrán: habría que reducir el programa o cambiar el esquema de particiones.
+- La OTA no tiene cifrado: cualquiera en tu red WiFi que conozca la contraseña puede reprogramar el ESP32. Úsala solo en tu red de confianza y con una contraseña distinta de la del WiFi y de `API_KEY`.
+- La primera carga siempre es por USB; la OTA solo sirve para actualizar un ESP32 que ya tiene este firmware con OTA activada.

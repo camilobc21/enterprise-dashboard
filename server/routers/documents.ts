@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { protectedProcedure, router } from "../_core/trpc";
+import { recordAuditEvent } from "../_core/auditLog";
 import { getUserDocuments, getDocumentById, createDocument, deleteDocument } from "../db";
 import { storagePut } from "../storage";
 
@@ -95,13 +96,14 @@ export function detectMimeType(buffer: Buffer): string | null {
 }
 
 // Control de propiedad (auditoría 2026-12-07, §4.2): un documento solo lo
-// puede leer/borrar su dueño.
-async function getOwnedDocument(id: number, userId: number) {
+// puede leer/borrar su dueño. Multi-tenant (migración 0009): además del
+// dueño se exige el mismo tenant.
+async function getOwnedDocument(id: number, userId: number, tenantId: number) {
   const document = await getDocumentById(id);
   if (!document) {
     throw new TRPCError({ code: "NOT_FOUND", message: "Documento no encontrado." });
   }
-  if (document.userId !== userId) {
+  if (document.userId !== userId || document.tenantId !== tenantId) {
     throw new TRPCError({ code: "FORBIDDEN", message: "No tienes permiso para acceder a este documento." });
   }
   return document;
@@ -110,11 +112,11 @@ async function getOwnedDocument(id: number, userId: number) {
 export const documentsRouter = router({
   getDocuments: protectedProcedure
     .input(z.object({ limit: z.number().default(50), offset: z.number().default(0) }))
-    .query(({ ctx, input }) => getUserDocuments(ctx.user.id, input.limit, input.offset)),
+    .query(({ ctx, input }) => getUserDocuments(ctx.user.id, ctx.user.tenantId, input.limit, input.offset)),
 
   getDocument: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .query(({ ctx, input }) => getOwnedDocument(input.id, ctx.user.id)),
+    .query(({ ctx, input }) => getOwnedDocument(input.id, ctx.user.id, ctx.user.tenantId)),
 
   upload: protectedProcedure
     .input(
@@ -184,6 +186,7 @@ export const documentsRouter = router({
 
       return createDocument({
         userId: ctx.user.id,
+        tenantId: ctx.user.tenantId,
         fileName,
         fileKey: key,
         fileUrl: url,
@@ -198,7 +201,17 @@ export const documentsRouter = router({
   delete: protectedProcedure
     .input(z.object({ id: z.number() }))
     .mutation(async ({ ctx, input }) => {
-      await getOwnedDocument(input.id, ctx.user.id);
-      return deleteDocument(input.id);
+      const document = await getOwnedDocument(input.id, ctx.user.id, ctx.user.tenantId);
+      const deleted = await deleteDocument(input.id);
+      if (deleted) {
+        await recordAuditEvent(ctx, {
+          userId: ctx.user.id,
+          action: "document.delete",
+          entityType: "document",
+          entityId: String(input.id),
+          changes: { fileName: document.fileName, mimeType: document.mimeType },
+        });
+      }
+      return deleted;
     }),
 });

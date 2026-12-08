@@ -14,6 +14,13 @@
 #   db    MySQL 8 (datos de Node y Flask)
 #   app   Node 22 (Express + tRPC + cliente Vite compilado)
 #   flask Flask (app.py: escaneos ESP32 -> MySQL, /api/dashboard para Node)
+#   redis Redis 7 (rate limiting compartido entre instancias; sin puerto
+#         publicado: solo lo ven los servicios de esta red)
+#   maintenance Trabajos programados con cron (auditoría final 2026-12-07,
+#         P1-5/A8/A9): backup diario de MySQL 03:00 y purga semanal de
+#         escaneos WiFi antiguos domingos 04:00. La purga de sesiones
+#         revocadas caducadas la hace el propio servidor Node cada 24 h
+#         (server/_core/sessionCleanup.ts), no este servicio.
 #   nginx (perfil "tls", opcional) reverse proxy HTTPS; solo arranca con
 #         certificados en ./certs:  docker compose --profile tls up -d
 
@@ -68,12 +75,17 @@ services:
       LOCAL_STORAGE_DIR: ${LOCAL_STORAGE_DIR:-./local-storage}
       LOCAL_NETWORK_DISCOVERY: ${LOCAL_NETWORK_DISCOVERY:-false}
       LOCAL_NETWORK_ACTIVE_DISCOVERY: ${LOCAL_NETWORK_ACTIVE_DISCOVERY:-false}
+      # Redis para el rate limiting compartido (docs/rate-limiting.md):
+      # sin esta variable Node limita en memoria por proceso.
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     ports:
       - "3000:3000"
     depends_on:
       db:
         condition: service_healthy
       flask:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     networks:
       - enterprise-network
@@ -99,11 +111,15 @@ services:
       ESP32_API_KEY: ${ESP32_API_KEY:?Falta ESP32_API_KEY en .env (mismo valor que en Node y en el .ino del ESP32)}
       DASHBOARD_ORIGINS: ${DASHBOARD_ORIGINS:-http://localhost:3000}
       WIFI_OWNER_EMAIL: ${WIFI_OWNER_EMAIL:-}
+      # Redis para el rate limiting de escaneos compartido (docs/rate-limiting.md).
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     ports:
       # El ESP32 envía los escaneos a este puerto desde la LAN.
       - "5000:5000"
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     networks:
       - enterprise-network
@@ -114,6 +130,61 @@ services:
       timeout: 5s
       start_period: 20s
       retries: 3
+    restart: unless-stopped
+
+  # Redis 7 para el rate limiting compartido (docs/rate-limiting.md).
+  # Solo guarda contadores con TTL (ratelimit:* y scan-limit:*); no hay
+  # datos de usuario. Sin puerto publicado: solo accesible desde esta
+  # red de Docker. Sin contraseña: en esta red solo lo ven app y flask.
+  # Si se publica el puerto o se expone fuera, ponle contraseña con
+  # --requirepass y REDIS_URL=redis://:clave@redis:6379/0.
+  redis:
+    image: redis:7-alpine
+    container_name: enterprise-dashboard-redis
+    command: ["redis-server", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - enterprise-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Trabajos programados (backup + purga de escaneos). No sirve tráfico:
+  # solo ejecuta cron con los dos scripts de scripts/ (ver
+  # Dockerfile.maintenance y scripts/maintenance-entrypoint.sh).
+  #   03:00 todos los días  scripts/backup-mysql.sh (retención 7 días)
+  #   04:00 los domingos    scripts/purge-old-scans.py --apply (90 días)
+  # Los backups quedan en ./backups (montaje del host, para copiarlos
+  # fuera del servidor) y los logs en ./logs/backup.log y ./logs/purge.log.
+  # Sin este servicio, los scripts existen pero nada los ejecuta: es el
+  # cierre de P1-5/A8/A9 de la auditoría final 2026-12-07.
+  maintenance:
+    build:
+      context: .
+      dockerfile: Dockerfile.maintenance
+    container_name: enterprise-dashboard-maintenance
+    environment:
+      DATABASE_URL: mysql://${DB_USER:-dashboard}:${DB_PASSWORD:?Falta DB_PASSWORD en .env}@db:3306/${DB_NAME:-enterprise_dashboard}
+      MYSQL_HOST: db
+      MYSQL_PORT: 3306
+      MYSQL_USER: ${DB_USER:-dashboard}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Falta DB_PASSWORD en .env}
+      MYSQL_DATABASE: ${DB_NAME:-enterprise_dashboard}
+      BACKUP_DIR: /app/backups
+      RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+    volumes:
+      - ./scripts:/app/scripts:ro
+      - ./backups:/app/backups
+      - ./logs:/app/logs
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - enterprise-network
     restart: unless-stopped
 
   # Reverse proxy HTTPS (opcional). Requiere certificados TLS en ./certs/
@@ -138,6 +209,7 @@ services:
 
 volumes:
   db_data:
+  redis_data:
     driver: local
   local_storage:
     driver: local

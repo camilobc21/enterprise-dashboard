@@ -21,7 +21,13 @@ WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@10.4.1 --activate
 
 # Instalar dependencias primero (capa cacheable) y compilar después.
+# patches/ debe copiarse ANTES de pnpm install: package.json declara
+# patchedDependencies bajo la clave "pnpm" (pnpm 10 solo lo lee ahi) y el
+# parche wouter@3.7.1 no se aplica si el fichero no existe al instalar
+# (hallazgo H1, verificado con build: sin esto el wouter instalado queda
+# sin parchear en silencio).
 COPY package.json pnpm-lock.yaml .npmrc ./
+COPY patches/ ./patches/
 RUN pnpm install --frozen-lockfile
 
 COPY . .

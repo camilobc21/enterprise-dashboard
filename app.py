@@ -26,6 +26,13 @@ except ImportError:
     pymysql = None
     DictCursor = None
 
+try:
+    # Opcional: solo se usa si REDIS_URL está definida. Sin redis-py el
+    # limitador de escaneos sigue funcionando en memoria (ver abajo).
+    import redis as _redis_lib
+except ImportError:
+    _redis_lib = None
+
 
 app = Flask(__name__)
 
@@ -39,11 +46,126 @@ app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024
 MAX_NETWORKS = 50
 SCAN_MIN_INTERVAL_SECONDS = 10.0
 _BSSID_RE = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
-# Último escaneo aceptado por dispositivo (clave: device_id o IP).
-# En memoria: se pierde al reiniciar Flask y no se comparte entre
-# procesos. Suficiente para un ESP32 por red local; si se escala a
-# varios procesos, mover a Redis.
-_last_scan_at: dict[str, float] = {}
+
+
+def _redact_redis_url(url: str) -> str:
+    """Devuelve la URL de Redis sin la contraseña, para los logs."""
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname or "?"
+        port = f":{parsed.port}" if parsed.port else ""
+        db = parsed.path or ""
+        return f"{parsed.scheme}://{host}{port}{db}"
+    except Exception:
+        return "redis://<url-no-valida>"
+
+
+class _ScanRateLimiter:
+    """Rate limiting por dispositivo: máximo 1 escaneo aceptado cada 10 s.
+
+    Backend Redis (auditoría final 2026-12-07, "Rate limiting en
+    memoria"): si REDIS_URL está definida y redis-py está instalado, el
+    contador vive en Redis (clave ``scan-limit:<dispositivo>`` con TTL de
+    10 s, creada con SET NX) y se comparte entre procesos/instancias.
+    Si no hay REDIS_URL, no hay redis-py o Redis no responde, se usa el
+    diccionario en memoria de antes (un solo proceso) y se registra un
+    warning; el límite sigue aplicándose, solo que por proceso. Solo los
+    escaneos aceptados consumen cuota: los rechazados por validación o
+    autenticación no cuentan.
+    """
+
+    def __init__(self) -> None:
+        self._memory: dict[str, float] = {}
+        self._client = None
+        self._warned_redis_down = False
+        url = os.getenv("REDIS_URL", "").strip()
+        if not url:
+            app.logger.warning(
+                "REDIS_URL no está definida: rate limiting de escaneos en "
+                "memoria (por proceso). Con varias instancias los contadores "
+                "no se comparten. Define REDIS_URL (p. ej. "
+                "redis://redis:6379/0 en Docker Compose) para compartirlos."
+            )
+        elif _redis_lib is None:
+            app.logger.warning(
+                "REDIS_URL está definida pero redis-py no está instalado: "
+                "rate limiting de escaneos en memoria (por proceso). "
+                "Instala redis con: pip install -r requirements.txt"
+            )
+        else:
+            try:
+                self._client = _redis_lib.Redis.from_url(
+                    url, socket_connect_timeout=1.0, socket_timeout=1.0,
+                    decode_responses=True,
+                )
+                self._client.ping()
+                app.logger.info(
+                    "Rate limiting de escaneos con Redis (%s): contador "
+                    "compartido entre instancias.", _redact_redis_url(url)
+                )
+            except Exception as error:
+                app.logger.warning(
+                    "No se pudo conectar a Redis (%s): rate limiting de "
+                    "escaneos en memoria (por proceso). Error: %s",
+                    _redact_redis_url(url), error,
+                )
+                self._client = None
+
+    def _memory_wait(self, device_key: str) -> float | None:
+        now = time.monotonic()
+        if len(self._memory) > 1000:
+            for key, seen_at in list(self._memory.items()):
+                if now - seen_at > SCAN_MIN_INTERVAL_SECONDS:
+                    del self._memory[key]
+        last = self._memory.get(device_key)
+        if last is not None and now - last < SCAN_MIN_INTERVAL_SECONDS:
+            return SCAN_MIN_INTERVAL_SECONDS - (now - last)
+        self._memory[device_key] = now
+        return None
+
+    def wait(self, device_key: str) -> float | None:
+        """Segundos que faltan para poder escanear, o None si puede."""
+        if self._client is not None:
+            redis_key = f"scan-limit:{device_key}"
+            try:
+                # SET NX EX: solo el primer proceso/instancia consigue la
+                # clave; el resto ve que ya existe y recibe el TTL.
+                if self._client.set(
+                    redis_key, "1",
+                    nx=True, ex=int(SCAN_MIN_INTERVAL_SECONDS),
+                ):
+                    return None
+                ttl = self._client.ttl(redis_key)
+                return float(ttl) if ttl and ttl > 0 else SCAN_MIN_INTERVAL_SECONDS
+            except Exception as error:
+                if not self._warned_redis_down:
+                    self._warned_redis_down = True
+                    app.logger.warning(
+                        "Redis no responde: rate limiting de escaneos "
+                        "degradado a memoria (por proceso). Error: %s", error
+                    )
+                return self._memory_wait(device_key)
+        return self._memory_wait(device_key)
+
+    def reset(self, device_key: str | None = None) -> None:
+        """Limpia el contador (solo para tests)."""
+        if device_key is None:
+            self._memory.clear()
+            return
+        self._memory.pop(device_key, None)
+        if self._client is not None:
+            try:
+                self._client.delete(f"scan-limit:{device_key}")
+            except Exception:
+                pass
+
+
+_scan_limiter = _ScanRateLimiter()
+
+# Tenant por defecto (migración 0008): id 1, slug "default". Es el tenant
+# al que pertenecen los datos existentes tras el backfill y el que usa
+# Flask cuando el usuario dueño no tiene tenant asignado.
+DEFAULT_TENANT_ID = 1
 
 # CORS restringido (auditoría 2026-12-07, hallazgo C2): solo el origen del
 # dashboard, configurable con DASHBOARD_ORIGINS (lista separada por comas).
@@ -138,18 +260,10 @@ def _scan_rate_limit_wait(device_key: str) -> float | None:
     Máximo 1 escaneo aceptado por dispositivo cada 10 s. Devuelve los
     segundos que faltan para poder escanear, o None si puede escanear.
     Solo los escaneos aceptados consumen cuota: los rechazados por
-    validación o autenticación no cuentan.
+    validación o autenticación no cuentan. El contador vive en Redis si
+    REDIS_URL está definida (ver _ScanRateLimiter); si no, en memoria.
     """
-    now = time.monotonic()
-    if len(_last_scan_at) > 1000:
-        for key, seen_at in list(_last_scan_at.items()):
-            if now - seen_at > SCAN_MIN_INTERVAL_SECONDS:
-                del _last_scan_at[key]
-    last = _last_scan_at.get(device_key)
-    if last is not None and now - last < SCAN_MIN_INTERVAL_SECONDS:
-        return SCAN_MIN_INTERVAL_SECONDS - (now - last)
-    _last_scan_at[device_key] = now
-    return None
+    return _scan_limiter.wait(device_key)
 
 
 @app.errorhandler(413)
@@ -205,20 +319,33 @@ def _to_int(value: Any, default: int = 0) -> int:
         return default
 
 
-def _resolve_owner_id(cursor) -> int:
+def _resolve_owner(cursor) -> tuple[int, int]:
+    """Resuelve el dueño de los escaneos y su tenant (multi-tenant, 2026-12-07).
+
+    Devuelve (owner_id, tenant_id). El tenant es el del usuario dueño
+    (columna `tenantId` de `users`, migración 0008). Si el usuario no tiene
+    tenant (fila anterior a la migración sin backfill), se usa el tenant
+    por defecto (id 1). Requiere la migración 0008 aplicada: sin la columna
+    `tenantId` la consulta falla y el escaneo se rechaza con 503.
+    """
     configured_email = os.getenv("WIFI_OWNER_EMAIL", "").strip()
     if configured_email:
-        cursor.execute("SELECT id FROM users WHERE email = %s LIMIT 1", (configured_email,))
+        cursor.execute(
+            "SELECT id, COALESCE(tenantId, 1) AS tenantId FROM users WHERE email = %s LIMIT 1",
+            (configured_email,),
+        )
         user = cursor.fetchone()
         if user:
-            return _to_int(user["id"])
+            return _to_int(user["id"]), _to_int(user["tenantId"], DEFAULT_TENANT_ID)
         raise PersistenceError("WIFI_OWNER_EMAIL no corresponde a un usuario registrado.")
 
-    cursor.execute("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")
+    cursor.execute(
+        "SELECT id, COALESCE(tenantId, 1) AS tenantId FROM users WHERE role = 'admin' ORDER BY id LIMIT 1"
+    )
     user = cursor.fetchone()
     if not user:
         raise PersistenceError("No hay una cuenta administradora en la tabla users.")
-    return _to_int(user["id"])
+    return _to_int(user["id"]), _to_int(user["tenantId"], DEFAULT_TENANT_ID)
 
 
 def build_scan_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
@@ -295,16 +422,21 @@ def persist_scan(snapshot: dict[str, Any]) -> int:
     connection = _connect_db()
     try:
         with connection.cursor() as cursor:
-            owner_id = _resolve_owner_id(cursor)
+            # Multi-tenant (migración 0008): el escaneo, sus alertas y su
+            # predicción quedan guardados con el tenant del dueño, para que
+            # ningún otro tenant los vea. Antes todo quedaba sin tenant y
+            # los datos WiFi se compartían entre usuarios.
+            owner_id, tenant_id = _resolve_owner(cursor)
             summary = snapshot["scan_summary"]
             cursor.execute(
                 """
                 INSERT INTO wifi_scans
-                  (userId, timestamp, saturacionGeneral, ocupacionEspectral, perdidaPaquetes, totalRedes, tendenciaIA, canalOptimo)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                  (userId, tenantId, timestamp, saturacionGeneral, ocupacionEspectral, perdidaPaquetes, totalRedes, tendenciaIA, canalOptimo)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     owner_id,
+                    tenant_id,
                     snapshot["observed_at"],
                     summary["saturacion_general"],
                     summary["ocupacion_espectral"],
@@ -337,11 +469,12 @@ def persist_scan(snapshot: dict[str, Any]) -> int:
             for alert in snapshot["alerts"]:
                 cursor.execute(
                     """
-                    INSERT INTO wifi_alerts (userId, scanId, timestamp, tipo, descripcion, severidad, metadata)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO wifi_alerts (userId, tenantId, scanId, timestamp, tipo, descripcion, severidad, metadata)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         owner_id,
+                        tenant_id,
                         scan_id,
                         snapshot["observed_at"],
                         alert["tipo"],
@@ -355,11 +488,12 @@ def persist_scan(snapshot: dict[str, Any]) -> int:
             cursor.execute(
                 """
                 INSERT INTO wifi_predictions
-                  (userId, timestamp, saturacionPredicha, riesgoAnomalia, canalOptimoPredicho, analisisPrediccion, confianza)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                  (userId, tenantId, timestamp, saturacionPredicha, riesgoAnomalia, canalOptimoPredicho, analisisPrediccion, confianza)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     owner_id,
+                    tenant_id,
                     snapshot["observed_at"],
                     summary["saturacion_general"],
                     max((channel["riesgo_anomalia"] for channel in snapshot["channels"]), default=0),
