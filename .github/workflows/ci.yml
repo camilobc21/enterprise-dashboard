@@ -1,1 +1,85 @@
+# CI — enterprise-dashboard (auditoría de ingeniería 2026-12-07, A1).
+#
+# En cada push y pull request:
+#   - Node: typecheck (tsc), lint (ESLint), tests (vitest) y build (Vite).
+#   - Python: tests de la API Flask (unittest).
+#   - npm audit: informa de vulnerabilidades conocidas sin bloquear el
+#     merge mientras quede deuda heredada (continue-on-error). Cuando
+#     el reporte esté limpio, quitar el `continue-on-error` para que
+#     una vulnerabilidad alta bloquee el PR.
+#
+# Requisito de merge: los jobs `node` y `flask` deben estar en verde.
+# Dependabot (ver .github/dependabot.yml) abre PRs semanales de
+# dependencias, que pasan por este mismo workflow.
 
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+jobs:
+  node:
+    name: Node ${{ matrix.node-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20, 22]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm check
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Tests
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+      - name: Audit dependencies
+        # Deuda heredada: se reporta pero no bloquea el merge.
+        # Quitar `continue-on-error` cuando el reporte esté limpio.
+        # (pnpm audit, no npm audit: el proyecto usa pnpm-lock.yaml
+        # y npm audit exige un package-lock.json que no existe.)
+        continue-on-error: true
+        run: pnpm audit --audit-level high
+
+  flask:
+    name: Flask API tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Tests
+        run: python -m unittest discover -s tests -v
