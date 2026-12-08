@@ -3,6 +3,8 @@
 
 import json
 import os
+import re
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,22 @@ except ImportError:
 
 
 app = Flask(__name__)
+
+# Límite de cuerpo (auditoría 2026-12-07, hallazgo I1/A6): un escaneo con
+# 50 redes ocupa pocos KB; 1 MB deja margen de sobra y frena envíos
+# gigantes. Flask responde 413 automáticamente si se supera (ver el
+# manejador de error más abajo).
+app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024
+
+# Validación de entrada y rate limiting (auditoría 2026-12-07, I1/I2).
+MAX_NETWORKS = 50
+SCAN_MIN_INTERVAL_SECONDS = 10.0
+_BSSID_RE = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
+# Último escaneo aceptado por dispositivo (clave: device_id o IP).
+# En memoria: se pierde al reiniciar Flask y no se comparte entre
+# procesos. Suficiente para un ESP32 por red local; si se escala a
+# varios procesos, mover a Redis.
+_last_scan_at: dict[str, float] = {}
 
 # CORS restringido (auditoría 2026-12-07, hallazgo C2): solo el origen del
 # dashboard, configurable con DASHBOARD_ORIGINS (lista separada por comas).
@@ -54,6 +72,89 @@ def _require_api_key() -> tuple[dict[str, Any], int] | None:
     if not expected or provided != expected:
         return jsonify({"ok": False, "error": "No autorizado"}), 401
     return None
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def validate_scan_payload(payload: dict[str, Any]) -> list[str]:
+    """Valida un escaneo del ESP32 (auditoría 2026-12-07, hallazgo I1).
+
+    Reglas: canal 1-13 (2.4 GHz), RSSI entre -100 y 0 dBm, BSSID con
+    formato MAC válido, SSID de máximo 32 caracteres y como máximo
+    ``MAX_NETWORKS`` redes por escaneo. Devuelve la lista de errores;
+    vacía significa que el payload es válido.
+    """
+    errors: list[str] = []
+
+    device_id = payload.get("device_id")
+    if device_id is not None and (
+        not isinstance(device_id, str) or not device_id.strip() or len(device_id) > 128
+    ):
+        errors.append("device_id debe ser un texto no vacío de máximo 128 caracteres.")
+
+    rssi_connected = payload.get("rssi_connected")
+    if rssi_connected is not None and (
+        not _is_number(rssi_connected) or not -100 <= rssi_connected <= 0
+    ):
+        errors.append("rssi_connected debe estar entre -100 y 0.")
+
+    networks = payload.get("networks", payload.get("redes", []))
+    if not isinstance(networks, list):
+        errors.append("networks debe ser una lista.")
+        return errors
+
+    if len(networks) > MAX_NETWORKS:
+        errors.append(f"networks admite como máximo {MAX_NETWORKS} redes por escaneo.")
+
+    for index, network in enumerate(networks):
+        if not isinstance(network, dict):
+            errors.append(f"networks[{index}] debe ser un objeto.")
+            continue
+        channel = network.get("channel", network.get("canal"))
+        if channel is not None and (
+            not isinstance(channel, int) or isinstance(channel, bool) or not 1 <= channel <= 13
+        ):
+            errors.append(f"networks[{index}].channel debe ser un entero entre 1 y 13.")
+        rssi = network.get("rssi")
+        if rssi is not None and (not _is_number(rssi) or not -100 <= rssi <= 0):
+            errors.append(f"networks[{index}].rssi debe estar entre -100 y 0.")
+        bssid = network.get("bssid")
+        if bssid is not None and (not isinstance(bssid, str) or not _BSSID_RE.match(bssid)):
+            errors.append(
+                f"networks[{index}].bssid debe tener formato MAC válido (AA:BB:CC:DD:EE:FF)."
+            )
+        ssid = network.get("ssid")
+        if ssid is not None and (not isinstance(ssid, str) or len(ssid) > 32):
+            errors.append(f"networks[{index}].ssid debe ser un texto de máximo 32 caracteres.")
+
+    return errors
+
+
+def _scan_rate_limit_wait(device_key: str) -> float | None:
+    """Rate limiting por dispositivo (auditoría 2026-12-07, hallazgo I2).
+
+    Máximo 1 escaneo aceptado por dispositivo cada 10 s. Devuelve los
+    segundos que faltan para poder escanear, o None si puede escanear.
+    Solo los escaneos aceptados consumen cuota: los rechazados por
+    validación o autenticación no cuentan.
+    """
+    now = time.monotonic()
+    if len(_last_scan_at) > 1000:
+        for key, seen_at in list(_last_scan_at.items()):
+            if now - seen_at > SCAN_MIN_INTERVAL_SECONDS:
+                del _last_scan_at[key]
+    last = _last_scan_at.get(device_key)
+    if last is not None and now - last < SCAN_MIN_INTERVAL_SECONDS:
+        return SCAN_MIN_INTERVAL_SECONDS - (now - last)
+    _last_scan_at[device_key] = now
+    return None
+
+
+@app.errorhandler(413)
+def _request_entity_too_large(error):
+    return jsonify({"ok": False, "error": "Cuerpo demasiado grande (máximo 1 MB)."}), 413
 
 
 class PersistenceError(RuntimeError):
@@ -309,7 +410,12 @@ def _build_dashboard(snapshot: dict[str, Any], scan_id: int, history: list[dict[
     }
 
 
+# Versionado (auditoría de ingeniería 2026-12-07, A5): las rutas /api/v1/*
+# son alias de las rutas sin versión, que se mantienen por compatibilidad
+# con el firmware y el cliente Node actuales. El próximo cambio
+# incompatible debe crear /api/v2/* y dejar /api/v1/* funcionando.
 @app.route("/api/health", methods=["GET"])
+@app.route("/api/v1/health", methods=["GET"])
 def health():
     try:
         connection = _connect_db()
@@ -326,6 +432,7 @@ def health():
 
 @app.route("/api/scan", methods=["POST"])
 @app.route("/api/esp_scan", methods=["POST"])
+@app.route("/api/v1/scan", methods=["POST"])
 def receive_scan():
     global latest_scan
     unauthorized = _require_api_key()
@@ -334,6 +441,23 @@ def receive_scan():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({"ok": False, "error": "JSON inválido"}), 400
+
+    validation_errors = validate_scan_payload(payload)
+    if validation_errors:
+        return jsonify({"ok": False, "error": "Payload inválido", "details": validation_errors}), 400
+
+    device_key = payload.get("device_id") or request.remote_addr or "unknown"
+    wait_seconds = _scan_rate_limit_wait(str(device_key))
+    if wait_seconds is not None:
+        response = jsonify(
+            {
+                "ok": False,
+                "error": "Demasiados escaneos: máximo 1 cada 10 segundos por dispositivo.",
+                "retry_after_seconds": round(wait_seconds, 1),
+            }
+        )
+        response.headers["Retry-After"] = str(max(1, int(wait_seconds + 0.5)))
+        return response, 429
 
     try:
         snapshot = build_scan_snapshot(payload)
@@ -348,6 +472,7 @@ def receive_scan():
 
 
 @app.route("/api/dashboard", methods=["GET"])
+@app.route("/api/v1/dashboard", methods=["GET"])
 def get_dashboard():
     unauthorized = _require_api_key()
     if unauthorized is not None:
@@ -356,6 +481,7 @@ def get_dashboard():
 
 
 @app.route("/api/metrics", methods=["GET"])
+@app.route("/api/v1/metrics", methods=["GET"])
 def get_metrics():
     return jsonify({"metrics": {"active_scans": 1 if latest_scan else 0, "status": "healthy"}})
 
