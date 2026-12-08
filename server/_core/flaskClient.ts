@@ -12,7 +12,7 @@
  *
  * Rendimiento (C-E4): `getDashboardData()` usa caché en memoria de 10 s con
  * single-flight: todas las funciones derivadas (`getLastScan`, `getChannels`,
- * `getAlerts`, `getPredictions`, `getHistory`, `getFutureAnomalies`,
+ * `getAlerts`, `getPredictions`, `getHistory`,
  * `getDetectedNetworks`, `hasData`) comparten UNA sola llamada a
  * `/api/dashboard` por ventana de 10 s. Una vista WiFi = 1 GET a Flask.
  *
@@ -29,6 +29,22 @@ const RETRY_DELAY = 1000; // ms
 const REQUEST_TIMEOUT = 10000; // ms
 const DASHBOARD_CACHE_TTL_MS = 10_000; // ms (C-E4)
 
+/** Mediciones reales del firmware (ver `docs/mediciones-reales.md`).
+ * Cada campo es `number | null`: null significa "sin medida en este
+ * ciclo", no cero. Un firmware antiguo no envía `mediciones` y todo
+ * queda en null, con las fórmulas marcadas como estimación. */
+export interface FlaskMediciones {
+  latencia_ms: number | null;
+  perdida_paquetes_medida: number | null;
+  ocupacion_canal_pct: number | null;
+  canal_medido: number | null;
+  paquetes_por_canal: Record<string, number> | null;
+  bytes_por_canal: Record<string, number> | null;
+  throughput_subida_kbps: number | null;
+  ventana_escucha_ms: number | null;
+  ping_destino: string | null;
+}
+
 /** Resumen de un escaneo (campo `ultimo_escaneo` y elementos de `historico`). */
 export interface FlaskScanSummary {
   id?: number;
@@ -38,8 +54,12 @@ export interface FlaskScanSummary {
   saturacion_general: number;
   ocupacion_espectral: number;
   perdida_paquetes: number;
+  /** "medido" = pérdida medida con ping; "estimacion" = fórmula por RSSI. */
+  perdida_paquetes_origen?: "medido" | "estimacion";
   tendencia_ia: number;
   timestamp: string;
+  /** Mediciones reales del firmware; null en cada campo sin medida. */
+  mediciones?: FlaskMediciones;
 }
 
 /** Red detectada por el ESP32 (campo `redes`). Pasa tal cual desde el escaneo. */
@@ -66,6 +86,8 @@ export interface FlaskChannel {
   perdida_paquetes: number;
   riesgo_anomalia: number;
   anomalia: number;
+  /** true solo en el canal medido en escucha promiscua (ocupación real). */
+  medido?: boolean;
 }
 
 export interface FlaskAlert {
@@ -94,7 +116,6 @@ export interface FlaskDashboardData {
   alertas: FlaskAlert[];
   prediccion: FlaskPrediction | null;
   historico: FlaskScanSummary[];
-  anomalias_futuras: unknown[];
 }
 
 export interface FlaskMetrics {
@@ -245,6 +266,42 @@ export async function flaskPost<T = unknown>(endpoint: string, payload: unknown)
   return data as T;
 }
 
+function parseMediciones(value: unknown): FlaskMediciones | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const asNullableNumber = (field: unknown): number | null =>
+    typeof field === "number" && Number.isFinite(field) ? field : null;
+  const asChannelMap = (field: unknown): Record<string, number> | null => {
+    if (!isRecord(field)) {
+      return null;
+    }
+    const map: Record<string, number> = {};
+    for (const [key, entry] of Object.entries(field)) {
+      if (typeof entry === "number" && Number.isFinite(entry)) {
+        map[key] = entry;
+      }
+    }
+    return map;
+  };
+  return {
+    latencia_ms: asNullableNumber(value.latencia_ms),
+    perdida_paquetes_medida: asNullableNumber(value.perdida_paquetes_medida),
+    ocupacion_canal_pct: asNullableNumber(value.ocupacion_canal_pct),
+    canal_medido:
+      typeof value.canal_medido === "number" ? value.canal_medido : null,
+    paquetes_por_canal: asChannelMap(value.paquetes_por_canal),
+    bytes_por_canal: asChannelMap(value.bytes_por_canal),
+    throughput_subida_kbps: asNullableNumber(value.throughput_subida_kbps),
+    ventana_escucha_ms:
+      typeof value.ventana_escucha_ms === "number"
+        ? value.ventana_escucha_ms
+        : null,
+    ping_destino:
+      typeof value.ping_destino === "string" ? value.ping_destino : null,
+  };
+}
+
 function parseScanSummary(value: unknown): FlaskScanSummary | null {
   if (!isRecord(value)) {
     return null;
@@ -257,8 +314,11 @@ function parseScanSummary(value: unknown): FlaskScanSummary | null {
     saturacion_general: asNumber(value.saturacion_general),
     ocupacion_espectral: asNumber(value.ocupacion_espectral),
     perdida_paquetes: asNumber(value.perdida_paquetes),
+    perdida_paquetes_origen:
+      value.perdida_paquetes_origen === "medido" ? "medido" : "estimacion",
     tendencia_ia: asNumber(value.tendencia_ia),
     timestamp: asString(value.timestamp),
+    mediciones: parseMediciones(value.mediciones),
   };
 }
 
@@ -292,6 +352,7 @@ function parseChannel(value: unknown): FlaskChannel | null {
     perdida_paquetes: asNumber(value.perdida_paquetes),
     riesgo_anomalia: asNumber(value.riesgo_anomalia),
     anomalia: asNumber(value.anomalia),
+    medido: value.medido === true ? true : undefined,
   };
 }
 
@@ -337,7 +398,6 @@ function parseDashboardData(raw: unknown): FlaskDashboardData {
     !Array.isArray(raw.redes) ||
     !Array.isArray(raw.alertas) ||
     !Array.isArray(raw.historico) ||
-    !Array.isArray(raw.anomalias_futuras) ||
     !(raw.ultimo_escaneo === null || isRecord(raw.ultimo_escaneo)) ||
     !(raw.prediccion === null || isRecord(raw.prediccion))
   ) {
@@ -351,7 +411,6 @@ function parseDashboardData(raw: unknown): FlaskDashboardData {
   const redes: unknown[] = raw.redes as unknown[];
   const alertas: unknown[] = raw.alertas as unknown[];
   const historico: unknown[] = raw.historico as unknown[];
-  const anomaliasFuturas: unknown[] = raw.anomalias_futuras as unknown[];
   return {
     ok: raw.ok,
     sin_datos: raw.sin_datos,
@@ -373,7 +432,6 @@ function parseDashboardData(raw: unknown): FlaskDashboardData {
       const summary = parseScanSummary(item);
       return summary ? [summary] : [];
     }),
-    anomalias_futuras: anomaliasFuturas,
   };
 }
 
@@ -448,14 +506,6 @@ export async function getPredictions(): Promise<FlaskPrediction | null> {
 export async function getHistory(): Promise<FlaskScanSummary[]> {
   const data = await getDashboardData();
   return data.historico;
-}
-
-/**
- * Obtener anomalías futuras
- */
-export async function getFutureAnomalies(): Promise<unknown[]> {
-  const data = await getDashboardData();
-  return data.anomalias_futuras;
 }
 
 /**

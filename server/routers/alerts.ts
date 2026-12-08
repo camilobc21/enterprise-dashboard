@@ -1,7 +1,7 @@
 import { protectedProcedure, router } from "../_core/trpc";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { getDb } from "../db";
+import { getDb, getWifiAlerts } from "../db";
 import { notifications } from "../../drizzle/schema";
 import { eq, desc, and } from "drizzle-orm";
 
@@ -116,6 +116,28 @@ export const alertsRouter = router({
       } catch (error) {
         console.error("[Alerts] Error creating alert:", error);
         return { success: false };
+      }
+    }),
+
+  // Alertas WiFi guardadas por Flask en `wifi_alerts` (bloque C,
+  // 2026-12-08): a diferencia de `getAlerts` —que lee la tabla
+  // `notifications`—, esta lee las filas persistidas por `persist_scan`
+  // con su severidad real ("info" | "warning" | "critical") y su
+  // timestamp. Solo las del usuario y su tenant. Las notificaciones que
+  // genera cada alerta se crean en `wifi.getAlerts` / `wifi.getDashboard`
+  // (ver server/_core/wifiAlertSync.ts).
+  getWifiAlerts: protectedProcedure
+    .input(
+      z.object({
+        limit: z.number().min(1).max(200).default(50),
+      })
+    )
+    .query(async ({ ctx, input }) => {
+      try {
+        return await getWifiAlerts(ctx.user!.id, ctx.user!.tenantId, input.limit);
+      } catch (error) {
+        console.error("[Alerts] Error getting WiFi alerts:", error);
+        return [];
       }
     }),
 

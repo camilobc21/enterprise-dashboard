@@ -708,6 +708,47 @@ export async function markNotificationAsRead(notificationId: number) {
   }
 }
 
+// Alertas WiFi guardadas por Flask en `wifi_alerts` (app.py: persist_scan).
+// Listado propio del usuario (auditoría 2026-12-07, §4.2 / multi-tenant
+// 0009): se filtra por usuario Y tenant, y se devuelve la severidad real
+// ("info" | "warning" | "critical") y el timestamp guardados por Flask.
+export async function getWifiAlerts(userId: number, tenantId: number, limit: number = 50) {
+  const db = await getDb();
+  if (!db) return [];
+  try {
+    return await db
+      .select()
+      .from(wifiAlerts)
+      .where(and(eq(wifiAlerts.userId, userId), eq(wifiAlerts.tenantId, tenantId)))
+      .orderBy(desc(wifiAlerts.timestamp))
+      .limit(limit);
+  } catch (error) {
+    console.error("[Database] Error getting WiFi alerts:", error);
+    return [];
+  }
+}
+
+// Alertas WiFi recientes de un tenant, con su dueño (`userId`). La
+// sincronización de notificaciones (server/_core/wifiAlertSync.ts) la usa
+// para notificar al usuario propietario que Flask resolvió en
+// `persist_scan` (WIFI_OWNER_EMAIL o primer admin), no solo a quien está
+// mirando el dashboard.
+export async function getWifiAlertsByTenant(tenantId: number, limit: number = 100) {
+  const db = await getDb();
+  if (!db) return [];
+  try {
+    return await db
+      .select()
+      .from(wifiAlerts)
+      .where(eq(wifiAlerts.tenantId, tenantId))
+      .orderBy(desc(wifiAlerts.timestamp))
+      .limit(limit);
+  } catch (error) {
+    console.error("[Database] Error getting WiFi alerts by tenant:", error);
+    return [];
+  }
+}
+
 // Documents
 export async function getUserDocuments(userId: number, tenantId: number, limit: number = 50, offset: number = 0) {
   const db = await getDb();

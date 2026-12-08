@@ -33,7 +33,6 @@ import {
   getAlerts,
   getPredictions,
   getHistory,
-  getFutureAnomalies,
   getDetectedNetworks,
   hasData,
 } from "../_core/flaskClient";
@@ -203,8 +202,7 @@ Después de una respuesta `HTTP 201`, abre phpMyAdmin y revisa `wifi_scans`. Deb
       "descripcion": "Canal 1 con comportamiento anómalo..."
     }
   ],
-  "historico": [...],
-  "anomalias_futuras": [...]
+  "historico": [...]
 }
 ```
 

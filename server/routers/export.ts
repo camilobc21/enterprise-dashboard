@@ -2,6 +2,61 @@ import { protectedProcedure, router } from "../_core/trpc";
 import { z } from "zod";
 import { PDFDocument, PDFPage, rgb } from "pdf-lib";
 import { Buffer } from "buffer";
+import { flaskGet } from "../_core/flaskClient";
+
+/** Una fila del CSV histórico. `canalOptimo` es null cuando se desconoce. */
+interface HistoryCsvRow {
+  timestamp: string;
+  saturacion: number;
+  ocupacion: number;
+  perdida: number;
+  redes: number;
+  canalOptimo: number | null;
+}
+
+function asCsvNumber(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+/**
+ * Extrae el histórico de una respuesta de `GET /api/dashboard` de Flask.
+ * Devuelve null si la respuesta no tiene la forma esperada (entonces quien
+ * llama usa el respaldo legado). Los puntos sin timestamp válido se
+ * descartan; el resto se tipa con valores numéricos seguros.
+ */
+function parseFlaskHistory(
+  data: unknown,
+): { rows: HistoryCsvRow[]; completo: boolean } | null {
+  if (typeof data !== "object" || data === null) {
+    return null;
+  }
+  const record = data as Record<string, unknown>;
+  if (!Array.isArray(record.historico)) {
+    return null;
+  }
+  const rows: HistoryCsvRow[] = [];
+  for (const item of record.historico as unknown[]) {
+    if (typeof item !== "object" || item === null) {
+      continue;
+    }
+    const row = item as Record<string, unknown>;
+    if (typeof row.timestamp !== "string" || !row.timestamp) {
+      continue;
+    }
+    rows.push({
+      timestamp: row.timestamp,
+      saturacion: asCsvNumber(row.saturacion_general ?? row.saturacion),
+      ocupacion: asCsvNumber(row.ocupacion_espectral ?? row.ocupacion),
+      perdida: asCsvNumber(row.perdida_paquetes ?? row.perdida),
+      redes: asCsvNumber(row.total_redes ?? row.redes),
+      canalOptimo:
+        typeof row.canal_optimo === "number" && Number.isFinite(row.canal_optimo)
+          ? row.canal_optimo
+          : null,
+    });
+  }
+  return { rows, completo: record.historico_completo === true };
+}
 
 export const exportRouter = router({
   // Generar PDF de reporte WiFi
@@ -367,38 +422,106 @@ export const exportRouter = router({
     }),
 
   // Generar CSV de datos históricos
+  // Histórico real (bloque A, 2026-12-08): antes el cliente enviaba los
+  // datos y, como Flask solo devolvía el último escaneo, el CSV salía con
+  // un único punto. Ahora este procedimiento pide el histórico a Flask
+  // (`GET /api/dashboard?rango=…`, vía `flaskGet`) y exporta esos puntos.
+  // `data` se mantiene solo como legado: se usa únicamente si Flask no
+  // devuelve histórico (caído o sin datos), y nunca se inventan filas: si
+  // no hay nada que exportar, el CSV lleva solo cabeceras y una nota.
   generateWiFiHistoryCSV: protectedProcedure
     .input(
       z.object({
-        data: z.array(
-          z.object({
-            timestamp: z.string(),
-            saturacion: z.number(),
-            ocupacion: z.number(),
-            perdida: z.number(),
-            redes: z.number(),
-          })
-        ),
+        rango: z.enum(["24h", "7d", "30d"]).optional(),
+        horas: z.number().int().min(1).max(2160).optional(),
+        data: z
+          .array(
+            z.object({
+              timestamp: z.string(),
+              saturacion: z.number(),
+              ocupacion: z.number(),
+              perdida: z.number(),
+              redes: z.number(),
+            }),
+          )
+          .optional(),
       })
     )
     .mutation(async ({ input }) => {
       try {
-        // Crear CSV
-        const headers = ["Timestamp", "Saturación (%)", "Ocupación (%)", "Pérdida (%)", "Redes"];
-        const rows = input.data.map((d) => [
+        // 1. Histórico real desde Flask (con el rango pedido, si lo hay).
+        let rows: HistoryCsvRow[] = [];
+        let historicoCompleto = false;
+        let fuente: "flask" | "cliente" | "vacio" = "vacio";
+
+        const params = new URLSearchParams();
+        if (input.rango) {
+          params.set("rango", input.rango);
+        } else if (input.horas !== undefined) {
+          params.set("horas", String(input.horas));
+        }
+        const endpoint = `/api/dashboard${params.size ? `?${params.toString()}` : ""}`;
+        try {
+          const dashboard: unknown = await flaskGet<unknown>(endpoint);
+          const parsed = parseFlaskHistory(dashboard);
+          if (parsed) {
+            rows = parsed.rows;
+            historicoCompleto = parsed.completo;
+            fuente = rows.length > 0 ? "flask" : "vacio";
+          }
+        } catch (flaskError) {
+          console.warn("[Export] Flask no devolvió histórico para el CSV:", flaskError);
+        }
+
+        // 2. Respaldo legado: solo si Flask no trajo nada y el cliente
+        // aportó datos. No se inventa ninguna fila.
+        if (rows.length === 0 && input.data && input.data.length > 0) {
+          rows = input.data.map((d) => ({
+            timestamp: d.timestamp,
+            saturacion: d.saturacion,
+            ocupacion: d.ocupacion,
+            perdida: d.perdida,
+            redes: d.redes,
+            canalOptimo: null,
+          }));
+          historicoCompleto = false;
+          fuente = "cliente";
+        }
+
+        // 3. CSV. Las líneas `# …` son notas, no filas de datos.
+        const headers = [
+          "Timestamp",
+          "Redes",
+          "Saturación (%)",
+          "Ocupación (%)",
+          "Pérdida (%)",
+          "Canal óptimo",
+        ];
+        const notes: string[] = [];
+        if (fuente === "vacio") {
+          notes.push("# Nota: sin datos históricos disponibles; no se exportó ninguna fila.");
+        } else if (!historicoCompleto) {
+          notes.push(
+            "# Nota: histórico incompleto (MySQL no disponible en Flask); solo se incluye el último escaneo.",
+          );
+        }
+        const csvRows = rows.map((d) => [
           d.timestamp,
+          d.redes,
           d.saturacion.toFixed(2),
           d.ocupacion.toFixed(2),
           d.perdida.toFixed(2),
-          d.redes,
+          d.canalOptimo === null ? "" : d.canalOptimo,
         ]);
-
-        const csv = [headers, ...rows].map((row) => row.join(",")).join("\n");
+        const csv = [...notes, headers.join(","), ...csvRows.map((row) => row.join(","))].join("\n");
 
         return {
           success: true,
           csv,
           filename: `wifi-history-${Date.now()}.csv`,
+          historico_completo: historicoCompleto,
+          filas: rows.length,
+          fuente,
         };
       } catch (error) {
         console.error("[Export] Error generando CSV:", error);

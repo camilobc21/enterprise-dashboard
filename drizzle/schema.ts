@@ -341,6 +341,16 @@ export const wifiScans = mysqlTable("wifi_scans", {
   totalRedes: int("totalRedes").notNull(),
   tendenciaIA: decimal("tendenciaIA", { precision: 5, scale: 2 }),
   canalOptimo: int("canalOptimo"),
+  // Mediciones reales del firmware (valores reales, 2026-12-08, ver
+  // docs/mediciones-reales.md). NULL = sin medida en ese ciclo (firmware
+  // antiguo o medida no disponible), distinto de 0, que es una medida
+  // válida. La pérdida de paquetes de la columna `perdidaPaquetes` ya es
+  // la medida real cuando el firmware la envía (ver app.py).
+  latenciaMs: decimal("latenciaMs", { precision: 8, scale: 2 }),
+  perdidaPaquetesMedida: decimal("perdidaPaquetesMedida", { precision: 5, scale: 2 }),
+  ocupacionCanalPct: decimal("ocupacionCanalPct", { precision: 5, scale: 2 }),
+  canalMedido: int("canalMedido"),
+  throughputSubidaKbps: decimal("throughputSubidaKbps", { precision: 10, scale: 2 }),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 }, (table) => ({
   userIdIdx: index("wifi_scans_userId_idx").on(table.userId),

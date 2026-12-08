@@ -27,19 +27,34 @@ export default function WiFiTrends() {
     }
   }, [loading, isAuthenticated]);
 
+  // Histórico real: `getHistory` ya filtra por `timeRange` en el router
+  // (`server/routers/wifi.ts`) sobre el `timestamp` ISO de cada escaneo de
+  // `dashboard.historico`. Se usa su resultado como fuente; el histórico
+  // del dashboard solo es respaldo mientras carga. Se espera que
+  // `historico` sea un array de resúmenes de escaneo con `timestamp` ISO,
+  // `saturacion_general`, `ocupacion_espectral`, `perdida_paquetes` y
+  // `total_redes` (todos 0–100 salvo el conteo de redes).
   useEffect(() => {
-    if (dashboardQuery.data?.historico) {
-      const processed = dashboardQuery.data.historico.map((h: any) => ({
-        timestamp: new Date(h.timestamp).toLocaleTimeString("es-ES"),
-        saturacion: h.saturacion_general || 0,
-        ocupacion: h.ocupacion_espectral || 0,
-        perdida: h.perdida_paquetes || 0,
-        redes: h.total_redes || 0,
-        tendencia: h.tendencia_ia || 0,
-      }));
+    const source = historyQuery.data ?? dashboardQuery.data?.historico;
+    if (source) {
+      const processed = source.map((h: any) => {
+        const date = new Date(h.timestamp);
+        const timestamp =
+          timeRange === "24h"
+            ? date.toLocaleTimeString("es-ES")
+            : date.toLocaleString("es-ES", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+        return {
+          timestamp,
+          saturacion: h.saturacion_general || 0,
+          ocupacion: h.ocupacion_espectral || 0,
+          perdida: h.perdida_paquetes || 0,
+          redes: h.total_redes || 0,
+          tendencia: h.tendencia_ia || 0,
+        };
+      });
       setHistoricalData(processed);
     }
-  }, [dashboardQuery.data]);
+  }, [historyQuery.data, dashboardQuery.data, timeRange]);
 
   useEffect(() => {
     if (dashboardQuery.data?.canales) {
@@ -106,7 +121,7 @@ export default function WiFiTrends() {
             <Card>
               <CardHeader>
                 <CardTitle>Evolución de Saturación General</CardTitle>
-                <CardDescription>Porcentaje de saturación a lo largo del tiempo</CardDescription>
+                <CardDescription>Porcentaje de saturación a lo largo del tiempo (estimación por fórmula a partir de la densidad de redes)</CardDescription>
               </CardHeader>
               <CardContent>
                 {isLoading ? (
@@ -143,7 +158,7 @@ export default function WiFiTrends() {
             <Card>
               <CardHeader>
                 <CardTitle>Evolución de Ocupación Espectral</CardTitle>
-                <CardDescription>Porcentaje de ocupación espectral considerando interferencia</CardDescription>
+                <CardDescription>Porcentaje de ocupación espectral (estimación por fórmula a partir de la densidad de redes)</CardDescription>
               </CardHeader>
               <CardContent>
                 {isLoading ? (
@@ -175,7 +190,7 @@ export default function WiFiTrends() {
             <Card>
               <CardHeader>
                 <CardTitle>Comparativa de Canales</CardTitle>
-                <CardDescription>Saturación, ocupación e interferencia por canal</CardDescription>
+                <CardDescription>Saturación, ocupación e interferencia por canal (estimaciones por fórmula a partir de la densidad de redes)</CardDescription>
               </CardHeader>
               <CardContent>
                 {isLoading ? (
@@ -203,7 +218,7 @@ export default function WiFiTrends() {
             <Card>
               <CardHeader>
                 <CardTitle>Estimaciones de tendencias</CardTitle>
-                <CardDescription>Estimación de saturación y anomalías futuras a partir de los escaneos recientes (una fórmula, no un modelo de IA)</CardDescription>
+                <CardDescription>Estimación del canal óptimo a partir de los escaneos recientes (una fórmula, no un modelo de IA). Flask envía: canal_predicho, confianza, score_espectral, tipo y detalle.</CardDescription>
               </CardHeader>
               <CardContent>
                 {predictionQuery.isLoading ? (
@@ -211,25 +226,25 @@ export default function WiFiTrends() {
                 ) : predictions.length > 0 ? (
                   <div className="space-y-4">
                     <div className="grid grid-cols-3 gap-4">
-                      <div className="p-4 border rounded-lg bg-blue-50">
-                        <p className="text-sm text-muted-foreground">Saturación estimada (24h)</p>
-                        <p className="text-2xl font-bold text-blue-600">{predictions[0]?.saturacion_predicha != null ? `${Math.round(predictions[0].saturacion_predicha)}%` : "—"}</p>
-                        <p className="text-xs text-muted-foreground mt-1">Tendencia: {predictions[0]?.tendencia_ia > 0 ? "📈 Aumentando" : "📉 Disminuyendo"}</p>
-                      </div>
-                      <div className="p-4 border rounded-lg bg-amber-50">
-                        <p className="text-sm text-muted-foreground">Riesgo de anomalía</p>
-                        <p className="text-2xl font-bold text-amber-600">{predictions[0]?.riesgo_anomalia != null ? `${Math.round(predictions[0].riesgo_anomalia * 100)}%` : "—"}</p>
-                        <p className="text-xs text-muted-foreground mt-1">Estimación para 24h</p>
-                      </div>
                       <div className="p-4 border rounded-lg bg-green-50">
                         <p className="text-sm text-muted-foreground">Canal óptimo estimado</p>
-                        <p className="text-2xl font-bold text-green-600">{predictions[0]?.canal_optimo_predicho != null ? `Canal ${predictions[0].canal_optimo_predicho}` : "—"}</p>
-                        <p className="text-xs text-muted-foreground mt-1">Menor interferencia</p>
+                        <p className="text-2xl font-bold text-green-600">{predictions[0]?.canal_predicho != null ? `Canal ${predictions[0].canal_predicho}` : "—"}</p>
+                        <p className="text-xs text-muted-foreground mt-1">Menor densidad de redes (estimación)</p>
+                      </div>
+                      <div className="p-4 border rounded-lg bg-blue-50">
+                        <p className="text-sm text-muted-foreground">Confianza de la estimación</p>
+                        <p className="text-2xl font-bold text-blue-600">{predictions[0]?.confianza != null ? `${Math.round(predictions[0].confianza * 100)}%` : "—"}</p>
+                        <p className="text-xs text-muted-foreground mt-1">Crece con la muestra observada (estimación)</p>
+                      </div>
+                      <div className="p-4 border rounded-lg bg-amber-50">
+                        <p className="text-sm text-muted-foreground">Score espectral</p>
+                        <p className="text-2xl font-bold text-amber-600">{predictions[0]?.score_espectral != null ? `${Math.round(predictions[0].score_espectral)} / 100` : "—"}</p>
+                        <p className="text-xs text-muted-foreground mt-1">Tipo: {predictions[0]?.tipo || "estimación"}</p>
                       </div>
                     </div>
                     <div className="p-4 border rounded-lg bg-muted/50">
                       <p className="text-sm font-semibold mb-2">Análisis de la estimación</p>
-                      <p className="text-sm text-muted-foreground">{predictions[0]?.analisis_prediccion || "Analizando patrones de red..."}</p>
+                      <p className="text-sm text-muted-foreground">{predictions[0]?.detalle || "Analizando patrones de red..."}</p>
                     </div>
                   </div>
                 ) : (
@@ -242,36 +257,55 @@ export default function WiFiTrends() {
             </Card>
           </TabsContent>
 
-          {/* TAB: ALERTAS */}
+          {/* TAB: ALERTAS — alertas reales que devuelve Flask en el campo
+              `alertas` del dashboard (severidad "critical"/"warning"), no
+              umbrales re-derivados en el cliente. Corresponden al último
+              escaneo; Flask no incluye fecha por alerta, así que se muestra
+              la fecha del último escaneo. */}
           <TabsContent value="alertas" className="space-y-4">
             <Card>
               <CardHeader>
-                <CardTitle>Historial de Alertas</CardTitle>
-                <CardDescription>Eventos críticos detectados en el período</CardDescription>
+                <CardTitle>Alertas del último escaneo</CardTitle>
+                <CardDescription>
+                  Alertas generadas por Flask a partir de la densidad de redes por canal
+                  {dashboardQuery.data?.ultimo_escaneo?.timestamp
+                    ? ` · último escaneo: ${new Date(dashboardQuery.data.ultimo_escaneo.timestamp).toLocaleString("es-ES")}`
+                    : ""}
+                </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
-                {historicalData.map((data, idx) => {
-                  const alerts = [];
-                  if (data.saturacion > 80) alerts.push("Saturación crítica");
-                  if (data.perdida > 20) alerts.push("Pérdida alta");
-                  if (data.ocupacion > 75) alerts.push("Ocupación crítica");
-
-                  return alerts.length > 0 ? (
-                    <div key={idx} className="flex items-start gap-3 p-3 border rounded-lg bg-red-50 dark:bg-red-900/20">
-                      <AlertTriangle className="w-5 h-5 text-red-500 mt-0.5" />
-                      <div>
-                        <p className="font-semibold text-sm">{data.timestamp}</p>
-                        <div className="flex flex-wrap gap-2 mt-1">
-                          {alerts.map((alert, i) => (
-                            <Badge key={i} variant="destructive" className="text-xs">
-                              {alert}
+                {dashboardQuery.isLoading ? (
+                  <Skeleton className="w-full h-[200px]" />
+                ) : dashboardQuery.data?.alertas && dashboardQuery.data.alertas.length > 0 ? (
+                  dashboardQuery.data.alertas.map((alert: any, idx: number) => {
+                    const isCritical = alert.severidad === "critical";
+                    return (
+                      <div
+                        key={idx}
+                        className={`flex items-start gap-3 p-3 border rounded-lg ${
+                          isCritical ? "bg-red-50 dark:bg-red-900/20" : "bg-amber-50 dark:bg-amber-900/20"
+                        }`}
+                      >
+                        <AlertTriangle className={`w-5 h-5 mt-0.5 ${isCritical ? "text-red-500" : "text-amber-500"}`} />
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant={isCritical ? "destructive" : "secondary"} className="text-xs">
+                              {isCritical ? "ALTA" : "MEDIA"}
                             </Badge>
-                          ))}
+                            <p className="font-semibold text-sm">
+                              {alert.tipo}{alert.canal != null ? ` · Canal ${alert.canal}` : ""}
+                            </p>
+                          </div>
+                          <p className="text-sm text-muted-foreground mt-1">{alert.descripcion}</p>
                         </div>
                       </div>
-                    </div>
-                  ) : null;
-                })}
+                    );
+                  })
+                ) : (
+                  <div className="text-center py-8 text-muted-foreground">
+                    <p>Sin alertas en el último escaneo</p>
+                  </div>
+                )}
               </CardContent>
             </Card>
           </TabsContent>
@@ -291,6 +325,7 @@ export default function WiFiTrends() {
                     ).toFixed(1)}%`
                   : "—"}
               </div>
+              <p className="text-xs text-muted-foreground">Estimación por fórmula</p>
             </CardContent>
           </Card>
 
@@ -306,6 +341,7 @@ export default function WiFiTrends() {
                     ).toFixed(1)}%`
                   : "—"}
               </div>
+              <p className="text-xs text-muted-foreground">Estimación por fórmula</p>
             </CardContent>
           </Card>
 
@@ -321,6 +357,7 @@ export default function WiFiTrends() {
                     ).toFixed(1)}%`
                   : "—"}
               </div>
+              <p className="text-xs text-muted-foreground">Estimación por fórmula</p>
             </CardContent>
           </Card>
 
@@ -336,6 +373,7 @@ export default function WiFiTrends() {
                     ).toFixed(0)
                   : "—"}
               </div>
+              <p className="text-xs text-muted-foreground">Medido: redes vistas en los escaneos</p>
             </CardContent>
           </Card>
         </div>

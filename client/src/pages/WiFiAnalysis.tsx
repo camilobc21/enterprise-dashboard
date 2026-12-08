@@ -67,6 +67,18 @@ export default function WiFiAnalysis() {
     }
   }, [dashboardQuery.isError, dashboardQuery.data]);
 
+  // Flask envía severidad "critical"/"warning" (no "ALTA"/"MEDIA").
+  const getSeveridadBadge = (severidad: string) => {
+    const value = (severidad || "").toLowerCase();
+    if (value === "critical" || value === "alta") {
+      return { variant: "destructive" as const, label: "ALTA" };
+    }
+    if (value === "warning" || value === "media") {
+      return { variant: "secondary" as const, label: "MEDIA" };
+    }
+    return { variant: "secondary" as const, label: severidad || "—" };
+  };
+
   if (loading || dashboardQuery.isLoading) {
     return (
       <DashboardLayout>
@@ -254,7 +266,7 @@ export default function WiFiAnalysis() {
               </CardHeader>
               <CardContent>
                 <div className="text-2xl font-bold">{lastScan.total_redes}</div>
-                <p className="text-xs text-muted-foreground">Redes WiFi activas</p>
+                <p className="text-xs text-muted-foreground">Medido: redes vistas en el escaneo</p>
               </CardContent>
             </Card>
 
@@ -264,7 +276,7 @@ export default function WiFiAnalysis() {
               </CardHeader>
               <CardContent>
                 <div className="text-2xl font-bold">{lastScan.saturacion_general}%</div>
-                <p className="text-xs text-muted-foreground">Ocupación del espectro</p>
+                <p className="text-xs text-muted-foreground">Estimación por fórmula</p>
               </CardContent>
             </Card>
 
@@ -274,7 +286,7 @@ export default function WiFiAnalysis() {
               </CardHeader>
               <CardContent>
                 <div className="text-2xl font-bold">{lastScan.ocupacion_espectral}%</div>
-                <p className="text-xs text-muted-foreground">Interferencia detectada</p>
+                <p className="text-xs text-muted-foreground">Estimación por fórmula</p>
               </CardContent>
             </Card>
 
@@ -284,7 +296,16 @@ export default function WiFiAnalysis() {
               </CardHeader>
               <CardContent>
                 <div className="text-2xl font-bold">{lastScan.perdida_paquetes}%</div>
-                <p className="text-xs text-muted-foreground">Calidad de conexión</p>
+                <p className="text-xs text-muted-foreground">
+                  {lastScan.perdida_paquetes_origen === "medido"
+                    ? "Medido con ping al router"
+                    : "Estimación por fórmula"}
+                </p>
+                {lastScan.mediciones?.latencia_ms != null && (
+                  <p className="text-xs text-muted-foreground">
+                    Latencia medida: {lastScan.mediciones.latencia_ms} ms
+                  </p>
+                )}
               </CardContent>
             </Card>
           </div>
@@ -404,17 +425,20 @@ export default function WiFiAnalysis() {
             </CardHeader>
             <CardContent>
               <div className="space-y-3">
-                {alerts.slice(0, 5).map((alert: any, idx: number) => (
-                  <div key={idx} className="flex items-start gap-3 pb-3 border-b last:border-0">
-                    <Badge variant={alert.severidad === "ALTA" ? "destructive" : "secondary"}>
-                      {alert.severidad}
-                    </Badge>
-                    <div className="flex-1">
-                      <p className="text-sm font-medium">{alert.tipo}</p>
-                      <p className="text-xs text-muted-foreground">{alert.descripcion}</p>
+                {alerts.slice(0, 5).map((alert: any, idx: number) => {
+                  const badge = getSeveridadBadge(alert.severidad);
+                  return (
+                    <div key={idx} className="flex items-start gap-3 pb-3 border-b last:border-0">
+                      <Badge variant={badge.variant}>
+                        {badge.label}
+                      </Badge>
+                      <div className="flex-1">
+                        <p className="text-sm font-medium">{alert.tipo}</p>
+                        <p className="text-xs text-muted-foreground">{alert.descripcion}</p>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </CardContent>
           </Card>
