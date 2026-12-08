@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1
+# Enterprise Dashboard — imagen del backend Flask del módulo WiFi/ESP32.
+#
+# Referenciado por docker-compose.yml (servicio `flask`). app.py escucha
+# en 0.0.0.0:5000 y persiste los escaneos en la misma MySQL que Node.
+# Sin secretos en la imagen: DATABASE_URL, ESP32_API_KEY, DASHBOARD_ORIGINS
+# y WIFI_OWNER_EMAIL se inyectan en runtime (ver docker-compose.yml).
+
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+# Usuario no root.
+RUN groupadd -r app && useradd -r -g app app
+
+COPY requirements.txt ./
+RUN pip install -r requirements.txt
+
+COPY app.py ./
+
+USER app
+
+EXPOSE 5000
+
+# /api/health comprueba de verdad la conexión a MySQL (503 si falla).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:5000/api/health', timeout=5).status==200 else 1)"
+
+CMD ["python", "app.py"]
