@@ -70,16 +70,19 @@ export function resolveStaticDistPath(runtimeDirectory: string = import.meta.dir
 
 export function serveStatic(app: Express) {
   const distPath = resolveStaticDistPath();
-  
+
   if (!fs.existsSync(distPath)) {
-    console.error(
-      `ERROR: Could not find the build directory: ${distPath}`
+    // C-E8 (auditoría de ingeniería 2026-12-07; también P1-4 empresarial):
+    // antes se servía `express.static(".")` si faltaba el build, exponiendo
+    // el código fuente y el `.env`. En producción, sin build no se arranca:
+    // el llamador (server/_core/index.ts) convierte esto en salida 1.
+    throw new Error(
+      `[Server] No existe el directorio del build: ${distPath}. Ejecuta \`pnpm build\` antes de \`pnpm start\`.`
     );
-    app.use(express.static("."));
-  } else {
-    console.log(`[Server] Serving static files from: ${distPath}`);
-    app.use(express.static(distPath));
   }
+
+  console.log(`[Server] Serving static files from: ${distPath}`);
+  app.use(express.static(distPath));
 
   // Handle SPA routing - serve index.html for all routes that don't match static files
   app.get("*", (_req, res) => {
