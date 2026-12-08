@@ -5,7 +5,7 @@ import json
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -222,6 +222,61 @@ def validate_scan_payload(payload: dict[str, Any]) -> list[str]:
     ):
         errors.append("rssi_connected debe estar entre -100 y 0.")
 
+    # Mediciones reales del firmware (valores reales, 2026-12-08, ver
+    # docs/mediciones-reales.md). Son opcionales: un firmware antiguo no
+    # las envía y el escaneo sigue siendo válido. Si vienen, deben estar
+    # en rango; si no, el escaneo se rechaza como cualquier otro campo
+    # inválido. Un valor null significa "sin medida en este ciclo".
+    latencia = payload.get("latencia_ms")
+    if latencia is not None and (
+        not _is_number(latencia) or latencia < 0 or latencia > 60_000
+    ):
+        errors.append("latencia_ms debe ser un número >= 0 o null.")
+    perdida_medida = payload.get("perdida_paquetes_medida")
+    if perdida_medida is not None and (
+        not _is_number(perdida_medida) or not 0 <= perdida_medida <= 100
+    ):
+        errors.append("perdida_paquetes_medida debe estar entre 0 y 100 o ser null.")
+    ocupacion_medida = payload.get("ocupacion_canal_pct")
+    if ocupacion_medida is not None and (
+        not _is_number(ocupacion_medida) or not 0 <= ocupacion_medida <= 100
+    ):
+        errors.append("ocupacion_canal_pct debe estar entre 0 y 100 o ser null.")
+    canal_medido = payload.get("canal_medido")
+    if canal_medido is not None and (
+        not isinstance(canal_medido, int)
+        or isinstance(canal_medido, bool)
+        or not 1 <= canal_medido <= 13
+    ):
+        errors.append("canal_medido debe ser un entero entre 1 y 13 o null.")
+    for field in ("paquetes_por_canal", "bytes_por_canal"):
+        mapa = payload.get(field)
+        if mapa is not None:
+            if not isinstance(mapa, dict):
+                errors.append(f"{field} debe ser un objeto canal->valor.")
+            else:
+                for key, value in mapa.items():
+                    if key not in {str(channel) for channel in range(1, 14)} or (
+                        not isinstance(value, int)
+                        or isinstance(value, bool)
+                        or value < 0
+                    ):
+                        errors.append(
+                            f"{field} debe tener claves '1'-'13' con enteros >= 0."
+                        )
+                        break
+    throughput = payload.get("throughput_subida_kbps")
+    if throughput is not None and (
+        not _is_number(throughput) or throughput < 0
+    ):
+        errors.append("throughput_subida_kbps debe ser un número >= 0 o null.")
+    for field in ("pings_enviados", "pings_respondidos"):
+        value = payload.get(field)
+        if value is not None and (
+            not isinstance(value, int) or isinstance(value, bool) or value < 0
+        ):
+            errors.append(f"{field} debe ser un entero >= 0.")
+
     networks = payload.get("networks", payload.get("redes", []))
     if not isinstance(networks, list):
         errors.append("networks debe ser una lista.")
@@ -319,6 +374,21 @@ def _to_int(value: Any, default: int = 0) -> int:
         return default
 
 
+def _measured_number(value: Any, minimum: float, maximum: float) -> float | None:
+    """Un valor medido del firmware (valores reales, 2026-12-08).
+
+    Devuelve el número si es válido y está en rango, o None si el campo
+    falta, es null o no es un número válido. None significa "sin medida en
+    este ciclo", NO cero: 0 es una medida válida (p. ej. pérdida 0%).
+    """
+    if value is None or isinstance(value, bool) or not _is_number(value):
+        return None
+    number = float(value)
+    if not minimum <= number <= maximum:
+        return None
+    return number
+
+
 def _resolve_owner(cursor) -> tuple[int, int]:
     """Resuelve el dueño de los escaneos y su tenant (multi-tenant, 2026-12-07).
 
@@ -364,18 +434,73 @@ def build_scan_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
 
     recommended_channel = min((1, 6, 11), key=lambda channel: channel_counts[channel])
     timestamp = datetime.now()
+
+    # Mediciones reales del firmware (valores reales, 2026-12-08, ver
+    # docs/mediciones-reales.md). Ausente o null = sin medida en este
+    # ciclo, no cero. Un firmware antiguo no envía estos campos y todo
+    # sigue funcionando con las fórmulas de antes, marcadas como
+    # estimación. La ocupación medida solo cubre el canal actual: nunca
+    # se extrapola a los demás canales.
+    mediciones: dict[str, Any] = {
+        "latencia_ms": _measured_number(payload.get("latencia_ms"), 0, 60_000),
+        "perdida_paquetes_medida": _measured_number(
+            payload.get("perdida_paquetes_medida"), 0, 100
+        ),
+        "ocupacion_canal_pct": _measured_number(
+            payload.get("ocupacion_canal_pct"), 0, 100
+        ),
+        "canal_medido": payload.get("canal_medido")
+        if isinstance(payload.get("canal_medido"), int)
+        and not isinstance(payload.get("canal_medido"), bool)
+        and 1 <= payload.get("canal_medido") <= 13
+        else None,
+        "paquetes_por_canal": payload.get("paquetes_por_canal")
+        if isinstance(payload.get("paquetes_por_canal"), dict)
+        else None,
+        "bytes_por_canal": payload.get("bytes_por_canal")
+        if isinstance(payload.get("bytes_por_canal"), dict)
+        else None,
+        "throughput_subida_kbps": _measured_number(
+            payload.get("throughput_subida_kbps"), 0, 1_000_000
+        ),
+        "ventana_escucha_ms": payload.get("ventana_escucha_ms")
+        if isinstance(payload.get("ventana_escucha_ms"), int)
+        and not isinstance(payload.get("ventana_escucha_ms"), bool)
+        else None,
+        "ping_destino": payload.get("ping_destino")
+        if isinstance(payload.get("ping_destino"), str)
+        else None,
+    }
+    ocupacion_medida = mediciones["ocupacion_canal_pct"]
+    canal_medido = mediciones["canal_medido"]
+    perdida_medida = mediciones["perdida_paquetes_medida"]
+
     channels = []
     alerts = []
     for channel, count in channel_counts.items():
+        # El canal medido usa la ocupación observada en el aire (medido);
+        # los demás siguen con la fórmula por conteo de redes (estimación).
+        # "medido" en cada canal dice cuál es cuál, para que la UI nunca
+        # presente una estimación como medida.
+        medido = (
+            canal_medido is not None
+            and channel == canal_medido
+            and ocupacion_medida is not None
+        )
         channel_data = {
             "canal": channel,
             "cantidad_redes": count,
-            "saturacion": round(min(100.0, count * 15.0), 2),
-            "ocupacion_espectral": round(min(100.0, count * 20.0), 2),
+            "saturacion": round(ocupacion_medida, 2)
+            if medido
+            else round(min(100.0, count * 15.0), 2),
+            "ocupacion_espectral": round(ocupacion_medida, 2)
+            if medido
+            else round(min(100.0, count * 20.0), 2),
             "interferencia_adyacente": round(count * 5.2, 2),
             "perdida_paquetes": round(count * 1.5, 2),
             "riesgo_anomalia": round(count * 12.0, 2),
             "anomalia": 1 if count > 4 else 0,
+            "medido": medido,
         }
         channels.append(channel_data)
         if count >= 4:
@@ -391,15 +516,25 @@ def build_scan_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
     # valores se calculan a partir de la densidad de redes observada, no
     # son medidas del aire ni salida de un modelo de IA. La "confianza"
     # crece con la muestra observada y nunca se presenta como certeza.
+    # Excepción: la pérdida de paquetes usa la medida real del ping
+    # cuando el firmware la envía (perdida_paquetes_origen = "medido").
+    # La saturación general sigue siendo estimación: solo se mide un
+    # canal por ciclo y no se puede extrapolar a todo el espectro.
     scan_summary = {
         "dispositivo": payload.get("device_id", "esp32-scanner"),
         "total_redes": total_networks,
         "canal_optimo": recommended_channel,
         "saturacion_general": round(saturation, 2),
         "ocupacion_espectral": round(min(100.0, saturation * 1.2), 2),
-        "perdida_paquetes": round(max(0.0, _to_float(payload.get("rssi_connected"), -60) * -0.1), 2),
+        "perdida_paquetes": round(perdida_medida, 2)
+        if perdida_medida is not None
+        else round(max(0.0, _to_float(payload.get("rssi_connected"), -60) * -0.1), 2),
+        "perdida_paquetes_origen": "medido"
+        if perdida_medida is not None
+        else "estimacion",
         "tendencia_ia": 1 if total_networks < 10 else 2,
         "timestamp": timestamp.isoformat(),
+        "mediciones": mediciones,
     }
     prediction = {
         "canal_predicho": recommended_channel,
@@ -428,11 +563,13 @@ def persist_scan(snapshot: dict[str, Any]) -> int:
             # los datos WiFi se compartían entre usuarios.
             owner_id, tenant_id = _resolve_owner(cursor)
             summary = snapshot["scan_summary"]
+            mediciones = summary.get("mediciones") or {}
             cursor.execute(
                 """
                 INSERT INTO wifi_scans
-                  (userId, tenantId, timestamp, saturacionGeneral, ocupacionEspectral, perdidaPaquetes, totalRedes, tendenciaIA, canalOptimo)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                  (userId, tenantId, timestamp, saturacionGeneral, ocupacionEspectral, perdidaPaquetes, totalRedes, tendenciaIA, canalOptimo,
+                   latenciaMs, perdidaPaquetesMedida, ocupacionCanalPct, canalMedido, throughputSubidaKbps)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     owner_id,
@@ -444,6 +581,11 @@ def persist_scan(snapshot: dict[str, Any]) -> int:
                     summary["total_redes"],
                     summary["tendencia_ia"],
                     summary["canal_optimo"],
+                    mediciones.get("latencia_ms"),
+                    mediciones.get("perdida_paquetes_medida"),
+                    mediciones.get("ocupacion_canal_pct"),
+                    mediciones.get("canal_medido"),
+                    mediciones.get("throughput_subida_kbps"),
                 ),
             )
             scan_id = cursor.lastrowid
@@ -515,6 +657,10 @@ def persist_scan(snapshot: dict[str, Any]) -> int:
         connection.close()
 
 
+# `anomalias_futuras` se eliminó del payload (bloque C, 2026-12-08):
+# siempre era `[]` y no hay forma real de predecir anomalías futuras con
+# los datos del escaneo (la "predicción" que sí existe es solo una
+# estimación del canal óptimo a partir de la densidad observada).
 def _empty_dashboard():
     return {
         "ok": True,
@@ -525,12 +671,195 @@ def _empty_dashboard():
         "alertas": [],
         "prediccion": None,
         "historico": [],
-        "anomalias_futuras": [],
+        # Sin datos no hay histórico completo que ofrecer (ver _build_dashboard).
+        "historico_completo": False,
     }
+
+
+# Histórico real (bloque A, 2026-12-08): /api/dashboard devolvía solo el
+# último escaneo en memoria (`historico: [summary]`), así que tendencias,
+# selector 24h/7d/30d y CSV histórico estaban rotos aunque MySQL ya guarda
+# cada escaneo en wifi_scans/wifi_channels. Estas funciones leen ese
+# histórico de MySQL; si la base no responde, el dashboard cae de forma
+# honesta a [summary] con "historico_completo": false (ver _build_dashboard
+# y get_dashboard), sin inventar puntos.
+HISTORY_DEFAULT_LIMIT = 200
+HISTORY_MAX_LIMIT = 1000
+HISTORY_RANGE_HOURS = {"24h": 24, "7d": 24 * 7, "30d": 24 * 30}
+
+
+def _parse_history_range(args) -> tuple[datetime | None, int]:
+    """Parámetros de rango de /api/dashboard (?rango=24h|7d|30d o ?horas=N).
+
+    Devuelve (since, limit): `since` es la fecha/hora mínima (None = sin
+    filtro de tiempo, se devuelven los últimos `limit` escaneos) y `limit`
+    el máximo de escaneos (200 por defecto, tope 1000, con ?limite=N).
+    `?horas` tiene prioridad sobre `?rango` si vienen los dos. Lanza
+    ValueError si algún parámetro es inválido.
+    """
+    limit = HISTORY_DEFAULT_LIMIT
+    raw_limit = args.get("limite")
+    if raw_limit is not None:
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            raise ValueError("El parámetro 'limite' debe ser un entero.")
+        if not 1 <= limit <= HISTORY_MAX_LIMIT:
+            raise ValueError(
+                f"El parámetro 'limite' debe estar entre 1 y {HISTORY_MAX_LIMIT}."
+            )
+
+    raw_hours = args.get("horas")
+    if raw_hours is not None:
+        try:
+            hours = int(raw_hours)
+        except (TypeError, ValueError):
+            raise ValueError("El parámetro 'horas' debe ser un entero.")
+        if not 1 <= hours <= 24 * 90:
+            raise ValueError("El parámetro 'horas' debe estar entre 1 y 2160.")
+        return datetime.now() - timedelta(hours=hours), limit
+
+    raw_range = args.get("rango")
+    if raw_range is not None:
+        if raw_range not in HISTORY_RANGE_HOURS:
+            raise ValueError("El parámetro 'rango' debe ser 24h, 7d o 30d.")
+        return (
+            datetime.now() - timedelta(hours=HISTORY_RANGE_HOURS[raw_range]),
+            limit,
+        )
+
+    return None, limit
+
+
+def fetch_scan_history(
+    since: datetime | None = None, limit: int = HISTORY_DEFAULT_LIMIT
+) -> list[dict[str, Any]]:
+    """Lee el histórico real de escaneos desde MySQL.
+
+    Devuelve los últimos `limit` escaneos (los más recientes), ordenados
+    por tiempo ascendente, cada uno con timestamp, total_redes,
+    saturacion_general, canal_optimo y sus canales (`canales`, desde
+    wifi_channels). Si `since` no es None, solo incluye escaneos con
+    timestamp >= since. Lanza PersistenceError si MySQL no está
+    disponible o falla la consulta; nunca inventa puntos.
+    """
+    connection = _connect_db()
+    try:
+        with connection.cursor() as cursor:
+            params: list[Any] = []
+            where = ""
+            if since is not None:
+                where = "WHERE timestamp >= %s"
+                params.append(since)
+            params.append(limit)
+            cursor.execute(
+                f"""
+                SELECT id, timestamp, saturacionGeneral, ocupacionEspectral,
+                       perdidaPaquetes, totalRedes, tendenciaIA, canalOptimo,
+                       latenciaMs, perdidaPaquetesMedida, ocupacionCanalPct,
+                       canalMedido, throughputSubidaKbps
+                FROM (
+                    SELECT id, timestamp, saturacionGeneral, ocupacionEspectral,
+                           perdidaPaquetes, totalRedes, tendenciaIA, canalOptimo,
+                           latenciaMs, perdidaPaquetesMedida, ocupacionCanalPct,
+                           canalMedido, throughputSubidaKbps
+                    FROM wifi_scans
+                    {where}
+                    ORDER BY timestamp DESC, id DESC
+                    LIMIT %s
+                ) AS recientes
+                ORDER BY timestamp ASC, id ASC
+                """,
+                tuple(params),
+            )
+            scans = cursor.fetchall() or []
+            if not scans:
+                return []
+            scan_ids = [_to_int(row.get("id")) for row in scans]
+            placeholders = ", ".join(["%s"] * len(scan_ids))
+            cursor.execute(
+                f"""
+                SELECT scanId, canal, saturacion, ocupacionEspectral,
+                       interferencia, perdidaPaquetes, riesgoAnomalia
+                FROM wifi_channels
+                WHERE scanId IN ({placeholders})
+                ORDER BY scanId ASC, canal ASC
+                """,
+                tuple(scan_ids),
+            )
+            channels = cursor.fetchall() or []
+    except PersistenceError:
+        raise
+    except Exception as error:
+        raise PersistenceError(
+            f"No se pudo leer el histórico: {error}"
+        ) from error
+    finally:
+        connection.close()
+
+    channels_by_scan: dict[int, list[dict[str, Any]]] = {}
+    for channel in channels:
+        channels_by_scan.setdefault(_to_int(channel.get("scanId")), []).append(
+            {
+                "canal": _to_int(channel.get("canal")),
+                "saturacion": _to_float(channel.get("saturacion")),
+                "ocupacion_espectral": _to_float(channel.get("ocupacionEspectral")),
+                "interferencia_adyacente": _to_float(channel.get("interferencia")),
+                "perdida_paquetes": _to_float(channel.get("perdidaPaquetes")),
+                "riesgo_anomalia": _to_float(channel.get("riesgoAnomalia")),
+            }
+        )
+
+    history: list[dict[str, Any]] = []
+    for row in scans:
+        timestamp = row.get("timestamp")
+        # Las mediciones son NULL cuando el firmware no las envió en ese
+        # ciclo: se devuelven como null (sin medida), nunca como 0.
+        perdida_medida = row.get("perdidaPaquetesMedida")
+        history.append(
+            {
+                "id": _to_int(row.get("id")),
+                "timestamp": timestamp.isoformat()
+                if isinstance(timestamp, datetime)
+                else str(timestamp),
+                "total_redes": _to_int(row.get("totalRedes")),
+                "saturacion_general": _to_float(row.get("saturacionGeneral")),
+                "ocupacion_espectral": _to_float(row.get("ocupacionEspectral")),
+                "perdida_paquetes": _to_float(row.get("perdidaPaquetes")),
+                "perdida_paquetes_origen": "medido"
+                if perdida_medida is not None
+                else "estimacion",
+                "tendencia_ia": _to_int(row.get("tendenciaIA")),
+                "canal_optimo": _to_int(row.get("canalOptimo")),
+                "mediciones": {
+                    "latencia_ms": _to_float(row.get("latenciaMs"))
+                    if row.get("latenciaMs") is not None
+                    else None,
+                    "perdida_paquetes_medida": _to_float(perdida_medida)
+                    if perdida_medida is not None
+                    else None,
+                    "ocupacion_canal_pct": _to_float(row.get("ocupacionCanalPct"))
+                    if row.get("ocupacionCanalPct") is not None
+                    else None,
+                    "canal_medido": _to_int(row.get("canalMedido"))
+                    if row.get("canalMedido") is not None
+                    else None,
+                    "throughput_subida_kbps": _to_float(row.get("throughputSubidaKbps"))
+                    if row.get("throughputSubidaKbps") is not None
+                    else None,
+                },
+                "canales": channels_by_scan.get(_to_int(row.get("id")), []),
+            }
+        )
+    return history
 
 
 def _build_dashboard(snapshot: dict[str, Any], scan_id: int, history: list[dict[str, Any]] | None = None):
     summary = {"id": scan_id, **snapshot["scan_summary"]}
+    # Sin histórico real (MySQL no disponible al recibir el escaneo), el
+    # dashboard cae de forma honesta al punto único y lo indica con
+    # "historico_completo": false, sin inventar puntos.
+    complete = bool(history)
     return {
         "ok": True,
         "sin_datos": False,
@@ -539,8 +868,8 @@ def _build_dashboard(snapshot: dict[str, Any], scan_id: int, history: list[dict[
         "canales": snapshot["channels"],
         "alertas": snapshot["alerts"],
         "prediccion": snapshot["prediction"],
-        "historico": history or [summary],
-        "anomalias_futuras": [],
+        "historico": history if complete else [summary],
+        "historico_completo": complete,
     }
 
 
@@ -596,10 +925,24 @@ def receive_scan():
     try:
         snapshot = build_scan_snapshot(payload)
         scan_id = persist_scan(snapshot)
-        latest_scan = _build_dashboard(snapshot, scan_id)
     except PersistenceError as error:
         app.logger.error("No se guardó el escaneo: %s", error)
         return jsonify({"ok": False, "error": str(error)}), 503
+
+    # El escaneo ya está guardado: el histórico se lee aparte y, si MySQL
+    # falla justo ahora, el dashboard queda con el punto único y el flag
+    # "historico_completo": false (no se pierde el escaneo ni se devuelve
+    # un 503 por un fallo de lectura).
+    try:
+        history = fetch_scan_history(limit=HISTORY_DEFAULT_LIMIT)
+        latest_scan = _build_dashboard(snapshot, scan_id, history=history)
+    except PersistenceError as error:
+        app.logger.warning(
+            "Escaneo %s guardado pero el histórico no se pudo leer: %s",
+            scan_id,
+            error,
+        )
+        latest_scan = _build_dashboard(snapshot, scan_id)
 
     app.logger.info("Escaneo %s guardado desde %s: %s redes.", scan_id, payload.get("device_id"), len(snapshot["networks"]))
     return jsonify({"ok": True, "scan_id": scan_id, "received": len(snapshot["networks"]), "device_id": payload.get("device_id")}), 201
@@ -611,7 +954,28 @@ def get_dashboard():
     unauthorized = _require_api_key()
     if unauthorized is not None:
         return unauthorized
-    return jsonify(latest_scan or _empty_dashboard())
+    try:
+        since, limit = _parse_history_range(request.args)
+    except ValueError as error:
+        return jsonify({"ok": False, "error": str(error)}), 400
+    if latest_scan is None:
+        return jsonify(_empty_dashboard())
+    # El histórico se relee de MySQL en cada llamada para que el rango
+    # (?rango=24h|7d|30d o ?horas=N) filtre de verdad; el resto del
+    # dashboard (último escaneo, redes, canales, alertas, predicción)
+    # sigue saliendo de la memoria del proceso.
+    try:
+        history = fetch_scan_history(since=since, limit=limit)
+    except PersistenceError as error:
+        app.logger.warning("No se pudo leer el histórico desde MySQL: %s", error)
+        fallback = dict(latest_scan)
+        fallback["historico"] = [latest_scan["ultimo_escaneo"]]
+        fallback["historico_completo"] = False
+        return jsonify(fallback)
+    response = dict(latest_scan)
+    response["historico"] = history if history else [latest_scan["ultimo_escaneo"]]
+    response["historico_completo"] = bool(history)
+    return jsonify(response)
 
 
 @app.route("/api/metrics", methods=["GET"])

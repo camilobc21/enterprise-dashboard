@@ -18,6 +18,15 @@
  * Programa: 1.128.495 bytes (86% de 1.310.720); RAM global: 54.300 bytes
  * (16% de 327.680). Binario: esp32_wifi_dashboard.ino.bin (1.128.640 bytes).
  * Ver docs/firmware.md para el registro completo.
+ * COMPILADO 2026-12-08 (bloque D, mediciones reales) con el mismo
+ * toolchain: OK, sin errores y sin warnings (ni con --warnings all).
+ * Programa: 1.137.127 bytes (86% de 1.310.720); RAM global: 54.324 bytes
+ * (16% de 327.680). Binario: esp32_wifi_dashboard.ino.bin
+ * (1.137.280 bytes), SHA-256
+ * 41ce7f6206bc2a721dbd40a7e5cd6e00e6fb808c594a96df1f28df9ad99703dc.
+ * Delta frente a 2026-12-07: +8.632 bytes de flash (+0,8%) y +24 bytes
+ * de RAM (ping nativo + escucha promiscua + throughput del POST).
+ * Ver docs/firmware.md §3.4 y docs/mediciones-reales.md.
  * PENDIENTE DE VERIFICAR EN HARDWARE: el binario no se ha cargado en un
  * ESP32 real. Antes de usarlo, comprueba que el watchdog no reinicie el
  * equipo durante escaneos, POST lentos o una actualización OTA.
@@ -43,6 +52,21 @@
  *     (1 s, 3 s, 5 s). Los errores 4xx no se reintentan (una clave
  *     incorrecta no se arregla sola) y todo fallo queda registrado por Serial.
  *   - OTA: ver arriba; durante una actualización no se escanea ni se envía.
+ *   - Mediciones reales (bloque D, 2026-12-08): en cada ciclo, ANTES del
+ *     escaneo, el ESP32 hace ping al gateway (latencia media y pérdida
+ *     real de paquetes, API nativa esp_ping, sin librerías externas) y
+ *     escucha el canal actual en modo promiscuo durante 4 s (paquetes y
+ *     bytes observados, ocupación por tiempo de aire estimado). El
+ *     throughput de subida es el medido en el POST del ciclo anterior
+ *     (el POST de este ciclo aún no existe cuando se arma el JSON).
+ *     Campos nuevos en el JSON: latencia_ms, perdida_paquetes_medida,
+ *     pings_enviados, pings_respondidos, paquetes_por_canal,
+ *     bytes_por_canal, ocupacion_canal_pct, canal_medido,
+ *     ventana_escucha_ms, throughput_subida_kbps.
+ *     Especificación exacta en docs/mediciones-reales.md. El ciclo
+ *     completo dura ahora ~10 s en el peor caso (ping ~2,5 s + escucha
+ *     4 s + escaneo ~3 s + POST), así que el periodo efectivo entre
+ *     escaneos es ~40 s aunque SCAN_INTERVAL_MS siga en 30 s.
  */
 
 #include <Arduino.h>
@@ -53,6 +77,10 @@
 #include <time.h>
 #include <esp_task_wdt.h>
 #include <esp_idf_version.h>
+#include <esp_ping.h>       // NO: en este núcleo es la API antigua de lwIP
+#include <ping/ping_sock.h>  // ping nativo al gateway (sesiones esp_ping de ESP-IDF, sin librerías externas)
+#include <esp_wifi.h>       // modo promiscuo para la escucha por canal
+#include <lwip/ip_addr.h>   // IP_ADDR4 para la dirección del gateway
 
 // --------------------------- Configuración ---------------------------
 const char* WIFI_SSID = "TU_WIFI";
@@ -70,6 +98,15 @@ const char* API_KEY = "CAMBIA_ESTA_CLAVE";
 const unsigned long SCAN_INTERVAL_MS = 30000UL;
 const uint16_t MAX_NETWORKS_TO_SEND = 50;
 const uint32_t HTTP_TIMEOUT_MS = 10000UL;
+
+// Mediciones reales (bloque D, 2026-12-08).
+// Ping: 4 ecos al gateway, 500 ms entre ellos, 1 s de espera por respuesta
+// (peor caso ~2,5 s por ciclo). Escucha promiscua: 4 s en el canal actual.
+// Ver docs/mediciones-reales.md para el significado de cada campo.
+const uint8_t PING_COUNT = 4;
+const uint16_t PING_INTERVAL_MS = 500;
+const uint16_t PING_TIMEOUT_MS = 1000;
+const unsigned long SNIFF_WINDOW_MS = 4000UL;
 
 // NTP: hora real para timestamp_epoch / timestamp_iso.
 // GMT_OFFSET_SEC es el desfase de tu zona horaria respecto a UTC
@@ -103,6 +140,12 @@ const char* OTA_PASSWORD = "CAMBIA_LA_CLAVE_OTA";
 const char* OTA_HOSTNAME = "";  // vacío = usar el ID del dispositivo
 
 unsigned long lastScanAt = 0;
+
+// Throughput de subida (kbit/s) medido en el POST del ciclo anterior.
+// -1 = aún no se ha medido ningún POST con éxito (primer ciclo). Se envía
+// en el JSON como throughput_subida_kbps; el POST de este ciclo todavía no
+// existe cuando se arma el JSON, por eso siempre va un ciclo por detrás.
+float lastUploadKbps = -1.0f;
 
 // --- Estado de la máquina de estados WiFi (todo no bloqueante) ---
 bool wifiConnected = false;             // último estado conocido (transiciones)
@@ -204,6 +247,275 @@ bool getRealTime(time_t &epochOut, char *isoBuf, size_t isoBufSize) {
     gmtime_r(&now, &tmUtc);  // ISO en UTC (sufijo Z)
     strftime(isoBuf, isoBufSize, "%Y-%m-%dT%H:%M:%SZ", &tmUtc);
   }
+  return true;
+}
+
+// --------------------------- Ping al gateway ---------------------------
+// Medición real de latencia y pérdida (bloque D, 2026-12-08). Usa la API
+// nativa de ESP-IDF (esp_ping.h): no hace falta instalar ninguna librería
+// externa como ESP32Ping. El ping va al gateway (el router), NO a internet:
+// mide la calidad del enlace WiFi local, no la de la conexión a internet.
+//
+// Diseño: las callbacks corren en la tarea del ping, así que solo tocan
+// contadores volátiles (nada de Serial ni de JSON ahí). measurePing()
+// crea la sesión, espera a que termine (con tope y alimentando el
+// watchdog) y la borra. Devuelve false solo si la sesión no pudo
+// iniciarse; una pérdida del 100% es una medida válida, no un error.
+// Los resultados quedan en las globales pingSent/pingReceived/
+// pingTotalRttMs para que sendScanToFlask() los ponga en el JSON.
+// (Globales en vez de una struct por parámetro: el generador de
+// prototipos de Arduino falla con tipos definidos en el propio sketch.)
+volatile uint16_t pingSent = 0;
+volatile uint16_t pingReceived = 0;
+volatile uint32_t pingTotalRttMs = 0;
+volatile bool pingFinished = false;
+
+void onPingSuccess(esp_ping_handle_t handle, void* /*args*/) {
+  uint32_t rttMs = 0;
+  // TIMEGAP = tiempo entre la petición y su respuesta (el RTT de este eco).
+  // DURATION es el tiempo de toda la sesión y NO sirve como RTT.
+  if (esp_ping_get_profile(handle, ESP_PING_PROF_TIMEGAP, &rttMs,
+                           sizeof(rttMs)) == ESP_OK) {
+    pingTotalRttMs = pingTotalRttMs + rttMs;
+  }
+  pingReceived = pingReceived + 1;  // asignación: el ++ sobre volatile está obsoleto en C++20
+}
+
+void onPingTimeout(esp_ping_handle_t /*handle*/, void* /*args*/) {
+  // Sin respuesta: no se suma nada; los perdidos salen de sent - received.
+}
+
+void onPingEnd(esp_ping_handle_t /*handle*/, void* /*args*/) {
+  pingFinished = true;
+}
+
+bool measurePing(const IPAddress& gateway) {
+  pingSent = 0;
+  pingReceived = 0;
+  pingTotalRttMs = 0;
+  pingFinished = false;
+
+  ip_addr_t target;
+  IP_ADDR4(&target, gateway[0], gateway[1], gateway[2], gateway[3]);
+
+  esp_ping_config_t config = ESP_PING_DEFAULT_CONFIG();
+  config.target_addr = target;
+  config.count = PING_COUNT;
+  config.interval_ms = PING_INTERVAL_MS;
+  config.timeout_ms = PING_TIMEOUT_MS;
+
+  esp_ping_callbacks_t callbacks;
+  callbacks.on_ping_success = onPingSuccess;
+  callbacks.on_ping_timeout = onPingTimeout;
+  callbacks.on_ping_end = onPingEnd;
+  callbacks.cb_args = nullptr;
+
+  esp_ping_handle_t handle = nullptr;
+  const esp_err_t err = esp_ping_new_session(&config, &callbacks, &handle);
+  if (err != ESP_OK || handle == nullptr) {
+    Serial.printf("Ping: no se pudo crear la sesión (err %d).\n", err);
+    return false;
+  }
+  // Crear la sesión NO la arranca: hay que llamar a esp_ping_start().
+  if (esp_ping_start(handle) != ESP_OK) {
+    Serial.println("Ping: no se pudo iniciar la sesión.");
+    esp_ping_delete_session(handle);
+    return false;
+  }
+  pingSent = PING_COUNT;
+
+  // La sesión termina sola tras PING_COUNT ecos (o al agotar los timeouts).
+  // Tope generoso: un intervalo + un timeout por eco, más 2 s de margen.
+  const unsigned long maxWaitMs =
+      PING_COUNT * (PING_INTERVAL_MS + PING_TIMEOUT_MS) + 2000UL;
+  const unsigned long startedAt = millis();
+  while (!pingFinished && millis() - startedAt < maxWaitMs) {
+    delay(50);
+    esp_task_wdt_reset();
+  }
+  if (!pingFinished) {
+    esp_ping_stop(handle);  // parar la sesión antes de borrarla
+    Serial.println("Ping: la sesión no terminó en el tiempo esperado.");
+  }
+  esp_ping_delete_session(handle);
+  Serial.printf("Ping a %s: %u/%u respuestas.\n",
+                gateway.toString().c_str(), pingReceived, pingSent);
+  return true;
+}
+
+// --------------------------- Escucha promiscua por canal ---------------------------
+// Medición real de tráfico (bloque D, 2026-12-08). Durante SNIFF_WINDOW_MS
+// el ESP32 escucha en modo promiscuo su canal actual y cuenta cada trama
+// WiFi que su radio decodifica: paquetes, bytes y tiempo de aire estimado
+// (a partir de la velocidad PHY de cada trama, rx_ctrl.rate).
+//
+// Límites honestos (ver docs/mediciones-reales.md):
+//   - Solo se mide el canal al que está conectado el ESP32. Cambiar de
+//     canal tumbaba la conexión al AP, así que no se recorren los 13
+//     canales: el canal medido es el que más importa (el propio).
+//   - Solo cuenta tramas WiFi que la radio decodifica; NO ve interferencia
+//     no-WiFi (microondas, Bluetooth, etc.) ni tramas por debajo de la
+//     sensibilidad de la radio. La ocupación es un mínimo, no un total.
+//   - El tiempo de aire es aproximado: preámbulo 192 µs (DSSS) o 20 µs
+//     (OFDM) + bytes*8/velocidad; no incluye ACKs ni contención.
+// La callback corre en la tarea WiFi: solo incrementa contadores.
+volatile uint32_t sniffPackets = 0;
+volatile uint32_t sniffBytes = 0;
+volatile uint32_t sniffAirtimeUs = 0;
+volatile bool sniffActive = false;
+
+// Velocidad PHY en Mbit/s para el cálculo del tiempo de aire. Las MCS con
+// intervalo de guarda corto (SGI) usan su valor con SGI; si la velocidad
+// es desconocida se devuelve 6 Mbit/s (estimación conservadora).
+// NOTA: el campo rx_ctrl.rate solo es válido para tramas no-HT (11b/g);
+// para tramas HT (11n) la velocidad sale de rx_ctrl.mcs/sgi/cwb
+// (htMcsToMbps, más abajo). Los nombres de este enum son los del
+// núcleo 3.3.13 (p. ej. WIFI_PHY_RATE_5M_L, no 5M5_L).
+float phyRateToMbps(wifi_phy_rate_t rate) {
+  switch (rate) {
+    case WIFI_PHY_RATE_1M_L: return 1.0f;
+    case WIFI_PHY_RATE_2M_L: return 2.0f;
+    case WIFI_PHY_RATE_2M_S: return 2.0f;
+    case WIFI_PHY_RATE_5M_L: return 5.5f;
+    case WIFI_PHY_RATE_5M_S: return 5.5f;
+    case WIFI_PHY_RATE_11M_L: return 11.0f;
+    case WIFI_PHY_RATE_11M_S: return 11.0f;
+    case WIFI_PHY_RATE_6M: return 6.0f;
+    case WIFI_PHY_RATE_9M: return 9.0f;
+    case WIFI_PHY_RATE_12M: return 12.0f;
+    case WIFI_PHY_RATE_18M: return 18.0f;
+    case WIFI_PHY_RATE_24M: return 24.0f;
+    case WIFI_PHY_RATE_36M: return 36.0f;
+    case WIFI_PHY_RATE_48M: return 48.0f;
+    case WIFI_PHY_RATE_54M: return 54.0f;
+    case WIFI_PHY_RATE_MCS0_LGI: return 6.5f;
+    case WIFI_PHY_RATE_MCS1_LGI: return 13.0f;
+    case WIFI_PHY_RATE_MCS2_LGI: return 19.5f;
+    case WIFI_PHY_RATE_MCS3_LGI: return 26.0f;
+    case WIFI_PHY_RATE_MCS4_LGI: return 39.0f;
+    case WIFI_PHY_RATE_MCS5_LGI: return 52.0f;
+    case WIFI_PHY_RATE_MCS6_LGI: return 58.5f;
+    case WIFI_PHY_RATE_MCS7_LGI: return 65.0f;
+    case WIFI_PHY_RATE_MCS0_SGI: return 7.2f;
+    case WIFI_PHY_RATE_MCS1_SGI: return 14.4f;
+    case WIFI_PHY_RATE_MCS2_SGI: return 21.7f;
+    case WIFI_PHY_RATE_MCS3_SGI: return 28.9f;
+    case WIFI_PHY_RATE_MCS4_SGI: return 43.3f;
+    case WIFI_PHY_RATE_MCS5_SGI: return 57.8f;
+    case WIFI_PHY_RATE_MCS6_SGI: return 65.0f;
+    case WIFI_PHY_RATE_MCS7_SGI: return 72.2f;
+    case WIFI_PHY_RATE_LORA_250K: return 0.25f;
+    case WIFI_PHY_RATE_LORA_500K: return 0.5f;
+    default: return 6.0f;
+  }
+}
+
+// Velocidad de una trama HT (802.11n) a partir de su MCS (0-7, el ESP32
+// es 1x1), intervalo de guarda (sgi: 0 largo, 1 corto) y ancho de canal
+// (cwb: 0 = 20 MHz, 1 = 40 MHz). Con 40 MHz la velocidad se duplica.
+float htMcsToMbps(unsigned mcs, unsigned sgi, unsigned cwb) {
+  if (mcs > 7) {
+    return 6.0f;
+  }
+  static const float lg20[8] = {6.5f, 13.0f, 19.5f, 26.0f,
+                                39.0f, 52.0f, 58.5f, 65.0f};
+  static const float sg20[8] = {7.2f, 14.4f, 21.7f, 28.9f,
+                                43.3f, 57.8f, 65.0f, 72.2f};
+  static const float lg40[8] = {13.5f, 27.0f, 40.5f, 54.0f,
+                                81.0f, 108.0f, 121.5f, 135.0f};
+  static const float sg40[8] = {15.0f, 30.0f, 45.0f, 60.0f,
+                                90.0f, 120.0f, 135.0f, 150.0f};
+  if (cwb != 0) {
+    return (sgi != 0) ? sg40[mcs] : lg40[mcs];
+  }
+  return (sgi != 0) ? sg20[mcs] : lg20[mcs];
+}
+
+// Duración del preámbulo en µs según la velocidad (tramas no-HT):
+// DSSS con preámbulo largo 192 µs, DSSS con preámbulo corto 96 µs,
+// OFDM ~20 µs.
+uint32_t phyRatePreambleUs(wifi_phy_rate_t rate) {
+  switch (rate) {
+    case WIFI_PHY_RATE_1M_L:
+    case WIFI_PHY_RATE_2M_L:
+    case WIFI_PHY_RATE_5M_L:
+    case WIFI_PHY_RATE_11M_L:
+      return 192;
+    case WIFI_PHY_RATE_2M_S:
+    case WIFI_PHY_RATE_5M_S:
+    case WIFI_PHY_RATE_11M_S:
+      return 96;
+    default:
+      return 20;
+  }
+}
+
+void sniffRxCallback(void* buf, wifi_promiscuous_pkt_type_t /*type*/) {
+  if (!sniffActive || buf == nullptr) {
+    return;
+  }
+  const wifi_promiscuous_pkt_t* pkt =
+      static_cast<const wifi_promiscuous_pkt_t*>(buf);
+  const uint16_t len = pkt->rx_ctrl.sig_len;
+  float rateMbps;
+  uint32_t preambleUs;
+  if (pkt->rx_ctrl.sig_mode == 1) {
+    // Trama HT (802.11n): rx_ctrl.rate no es válido; velocidad por MCS.
+    rateMbps = htMcsToMbps(pkt->rx_ctrl.mcs, pkt->rx_ctrl.sgi,
+                           pkt->rx_ctrl.cwb);
+    preambleUs = 36;  // preámbulo HT mixto, aproximado
+  } else {
+    // Trama no-HT (11b/g): rx_ctrl.rate es un bitfield sin signo, no el
+    // enum, así que se convierte explícitamente.
+    const wifi_phy_rate_t rate =
+        static_cast<wifi_phy_rate_t>(pkt->rx_ctrl.rate);
+    rateMbps = phyRateToMbps(rate);
+    preambleUs = phyRatePreambleUs(rate);
+  }
+  // Asignación en vez de ++ / +=: el ++ sobre volatile está obsoleto en C++20.
+  sniffPackets = sniffPackets + 1;
+  sniffBytes = sniffBytes + len;
+  sniffAirtimeUs =
+      sniffAirtimeUs + preambleUs + static_cast<uint32_t>((len * 8.0f) / rateMbps);
+}
+
+// Escucha el canal indicado durante windowMs. No cambia de canal: se
+// asume que el llamador pasa el canal actual (WiFi.channel()). Devuelve
+// false si no se pudo activar el modo promiscuo. Al terminar, el modo
+// promiscuo se desactiva siempre. La callback queda registrada pero no
+// recibe nada con el modo promiscuo apagado.
+bool measureChannelTraffic(uint8_t channel, unsigned long windowMs,
+                           uint32_t& packetsOut, uint32_t& bytesOut,
+                           uint32_t& airtimeUsOut) {
+  sniffPackets = 0;
+  sniffBytes = 0;
+  sniffAirtimeUs = 0;
+
+  esp_err_t err = esp_wifi_set_promiscuous_rx_cb(sniffRxCallback);
+  if (err != ESP_OK) {
+    Serial.printf("Escucha: no se pudo registrar la callback (err %d).\n", err);
+    return false;
+  }
+  err = esp_wifi_set_promiscuous(true);
+  if (err != ESP_OK) {
+    Serial.printf("Escucha: no se pudo activar el modo promiscuo (err %d).\n", err);
+    return false;
+  }
+  sniffActive = true;
+  Serial.printf("Escucha: canal %u durante %lu ms...\n", channel, windowMs);
+  const unsigned long startedAt = millis();
+  while (millis() - startedAt < windowMs) {
+    delay(100);
+    esp_task_wdt_reset();
+  }
+  sniffActive = false;
+  esp_wifi_set_promiscuous(false);
+
+  packetsOut = sniffPackets;
+  bytesOut = sniffBytes;
+  airtimeUsOut = sniffAirtimeUs;
+  Serial.printf("Escucha: canal %u: %lu paquetes, %lu bytes, %lu us de aire.\n",
+                channel, packetsOut, bytesOut, airtimeUsOut);
   return true;
 }
 
@@ -336,12 +648,25 @@ bool postScanToFlask(const String &requestBody, const String &deviceId) {
     http.addHeader("X-ESP32-Device", deviceId);
     http.addHeader("X-ESP32-Key", API_KEY);
 
+    // Throughput de subida (bloque D): tiempo del POST con éxito, en
+    // kbit/s. Se guarda para el escaneo siguiente (ver lastUploadKbps):
+    // el JSON de este ciclo ya se armó antes del POST. Incluye el tiempo
+    // de proceso del servidor Flask, así que es aproximado, y con un
+    // payload de pocos KB es ruidoso: sirve como orden de magnitud.
+    const unsigned long postStartedAt = millis();
     const int statusCode = http.POST(requestBody);
+    const unsigned long postMs = millis() - postStartedAt;
     if (statusCode > 0) {
       Serial.printf("Respuesta del API: HTTP %d\n", statusCode);
       Serial.println(http.getString());
       http.end();
       if (statusCode >= 200 && statusCode < 300) {
+        if (postMs > 0) {
+          // bytes * 8 bits / ms = kbit/s (1 bit/ms = 1 kbit/s).
+          lastUploadKbps = requestBody.length() * 8.0f / postMs;
+          Serial.printf("POST: %u bytes en %lu ms -> %.1f kbit/s de subida.\n",
+                        requestBody.length(), postMs, lastUploadKbps);
+        }
         return true;
       }
       if (statusCode >= 400 && statusCode < 500) {
@@ -365,6 +690,30 @@ bool postScanToFlask(const String &requestBody, const String &deviceId) {
 void sendScanToFlask() {
   if (!wifiMaintain()) {
     Serial.println("Sin WiFi: escaneo aplazado hasta la próxima reconexión.");
+    return;
+  }
+
+  // --- Mediciones reales del ciclo (bloque D, 2026-12-08) ---
+  // Se hacen ANTES del escaneo para que el payload lleve la medida del
+  // mismo ciclo. El orden importa: el ping necesita la conexión, y la
+  // escucha promiscua debe estar apagada durante el escaneo y el POST.
+  const IPAddress gateway = WiFi.gatewayIP();
+  const bool pingOk = measurePing(gateway);
+
+  // La escucha se hace en el canal actual (el del AP): cambiar de canal
+  // tumbaba la conexión. Ver docs/mediciones-reales.md.
+  const uint8_t measuredChannel = WiFi.channel();
+  uint32_t sniffPacketsCount = 0;
+  uint32_t sniffBytesCount = 0;
+  uint32_t sniffAirtimeUs = 0;
+  const bool sniffOk = measureChannelTraffic(measuredChannel, SNIFF_WINDOW_MS,
+                                             sniffPacketsCount, sniffBytesCount,
+                                             sniffAirtimeUs);
+
+  // El modo promiscuo puede haber tumbado la conexión al AP. Sin WiFi no
+  // se puede enviar nada: se descarta el ciclo y loop() reconecta solo.
+  if (!wifiMaintain()) {
+    Serial.println("WiFi perdido tras las mediciones: ciclo descartado.");
     return;
   }
 
@@ -406,6 +755,43 @@ void sendScanToFlask() {
     Serial.println("NTP aún sin sincronizar: se envía sin hora real.");
   }
   payload["network_count"] = networkCount;
+
+  // --- Mediciones reales en el JSON (bloque D, 2026-12-08) ---
+  // Todos los campos existentes se mantienen intactos; estos son nuevos.
+  // Nombres exactos, unidades y ejemplo en docs/mediciones-reales.md.
+  payload["ping_destino"] = gateway.toString();
+  if (pingOk && pingSent > 0) {
+    payload["pings_enviados"] = pingSent;
+    payload["pings_respondidos"] = pingReceived;
+    payload["perdida_paquetes_medida"] =
+        roundf((pingSent - pingReceived) * 100.0f / pingSent * 100.0f) / 100.0f;
+    if (pingReceived > 0) {
+      // Latencia media de las respuestas recibidas, en ms.
+      payload["latencia_ms"] =
+          roundf((static_cast<float>(pingTotalRttMs) / pingReceived) * 100.0f) / 100.0f;
+    } else {
+      payload["latencia_ms"] = nullptr;  // sin respuestas: sin latencia
+    }
+  }
+  payload["canal_medido"] = measuredChannel;
+  payload["ventana_escucha_ms"] = SNIFF_WINDOW_MS;
+  if (sniffOk) {
+    JsonObject packetsByChannel = payload["paquetes_por_canal"].to<JsonObject>();
+    packetsByChannel[String(measuredChannel)] = sniffPacketsCount;
+    JsonObject bytesByChannel = payload["bytes_por_canal"].to<JsonObject>();
+    bytesByChannel[String(measuredChannel)] = sniffBytesCount;
+    // Ocupación del canal por tiempo de aire observado (%), con tope en 100.
+    const float occupation =
+        min(100.0f, sniffAirtimeUs * 100.0f / (SNIFF_WINDOW_MS * 1000.0f));
+    payload["ocupacion_canal_pct"] = roundf(occupation * 100.0f) / 100.0f;
+  }
+  // Throughput de subida del POST del ciclo anterior; null en el primer
+  // ciclo (aún no hay ningún POST medido). Ver lastUploadKbps.
+  if (lastUploadKbps >= 0.0f) {
+    payload["throughput_subida_kbps"] = roundf(lastUploadKbps * 100.0f) / 100.0f;
+  } else {
+    payload["throughput_subida_kbps"] = nullptr;
+  }
 
   JsonArray networks = payload["networks"].to<JsonArray>();
   for (uint16_t i = 0; i < count; i++) {

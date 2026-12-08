@@ -127,9 +127,23 @@ curl -X POST http://localhost:5000/api/v1/scan \
 
 #### `GET /api/dashboard` · `GET /api/v1/dashboard`
 
-Último escaneo procesado (resumen, redes, canales, alertas y predicción).
+Último escaneo procesado (resumen, redes, canales, alertas y predicción)
+más el histórico real de escaneos leído de MySQL (`wifi_scans` +
+`wifi_channels`).
 
 Autenticación: `X-ESP32-Key` obligatoria.
+
+**Parámetros de rango (histórico):**
+
+| Parámetro | Valores | Efecto |
+| --- | --- | --- |
+| `rango` | `24h`, `7d`, `30d` | Solo escaneos con `timestamp` dentro de ese rango. |
+| `horas` | entero 1–2160 | Como `rango`, pero con N horas exactas. Tiene prioridad sobre `rango` si vienen los dos. |
+| `limite` | entero 1–1000 | Máximo de escaneos devueltos (por defecto 200, siempre los más recientes). |
+
+Sin parámetros se devuelven los últimos 200 escaneos, ordenados por
+tiempo ascendente. Un valor inválido (`?rango=1y`, `?horas=abc`) responde
+`400 {"ok": false, "error": "…"}`.
 
 Sin escaneos todavía: `200 {"ok": true, "sin_datos": true, …}` con las
 listas vacías.
@@ -164,10 +178,34 @@ Respuesta `200` (con datos):
     "tipo": "estimacion",
     "detalle": "Estimación del canal óptimo basada en la densidad de redes de la observación actual. No es una medición del espectro ni una predicción de un modelo de IA."
   },
-  "historico": [ { "id": 41, "total_redes": 2, "canal_optimo": 6, "timestamp": "…" } ],
+  "historico": [
+    { "id": 39, "timestamp": "2026-12-07T20:00:00.123456", "total_redes": 3,
+      "saturacion_general": 22.5, "ocupacion_espectral": 27.0, "perdida_paquetes": 5.0,
+      "tendencia_ia": 1, "canal_optimo": 1,
+      "canales": [ { "canal": 1, "saturacion": 30.0, "ocupacion_espectral": 40.0,
+                     "interferencia_adyacente": 10.4, "perdida_paquetes": 3.0, "riesgo_anomalia": 24.0 } ] },
+    { "id": 41, "timestamp": "2026-12-07T21:00:00.123456", "total_redes": 2,
+      "saturacion_general": 15.0, "ocupacion_espectral": 18.0, "perdida_paquetes": 5.2,
+      "tendencia_ia": 1, "canal_optimo": 6, "canales": [ { "canal": 6, "saturacion": 15.0, "…" } ] }
+  ],
+  "historico_completo": true,
   "anomalias_futuras": []
 }
 ```
+
+Cada punto de `historico` trae `id`, `timestamp`, `total_redes`,
+`saturacion_general`, `ocupacion_espectral`, `perdida_paquetes`,
+`perdida_paquetes_origen`, `mediciones`, `tendencia_ia`, `canal_optimo`
+y `canales` (el estado por canal de ese escaneo, desde `wifi_channels`).
+Es el histórico que usan las tendencias, el selector 24h/7d/30d y el
+CSV histórico.
+
+> **Si MySQL no responde**, el dashboard no se rompe: responde `200` con
+> `historico` igual al último escaneo (`[ultimo_escaneo]`) y
+> `"historico_completo": false`, para que el cliente sepa que ese punto
+> único no es el histórico real y no lo trate como tendencia. Lo mismo
+> ocurre con `sin_datos: true` (aún no hay escaneos), donde `historico`
+> es `[]` y `historico_completo` es `false`.
 
 > **Métricas "IA":** `confianza`, `perdida_paquetes`, `saturacion`,
 > `tendencia_ia` y `riesgo_anomalia` son **estimaciones** calculadas a
@@ -176,6 +214,21 @@ Respuesta `200` (con datos):
 > muestra (`0.50 + nº de redes × 0.02`, tope 0.95) y nunca se presenta
 > como certeza. El canal óptimo se elige siempre entre 1, 6 y 11 (los
 > únicos que no se solapan en 2.4 GHz).
+
+> **Mediciones reales del firmware (valores reales, 2026-12-08):** el
+> firmware nuevo envía en cada escaneo `latencia_ms` (ping al gateway),
+> `perdida_paquetes_medida` (%), `ocupacion_canal_pct` y
+> `paquetes_por_canal` (escucha promiscua, solo el canal actual),
+> `canal_medido` y `throughput_subida_kbps` (ver
+> `docs/mediciones-reales.md`). Cuando vienen, `ultimo_escaneo` y cada
+> punto de `historico` traen `mediciones` con esos valores y
+> `perdida_paquetes_origen: "medido"`; el canal medido trae además
+> `"medido": true` en `canales` (y en `historico[].canales`). Sin
+> medida, el valor es `null` (nunca 0) y el origen es `"estimacion"`,
+> con las fórmulas de antes. Un firmware antiguo no envía estos campos
+> y todo sigue funcionando como estimación. Las medidas se guardan en
+> `wifi_scans` (migración 0010) y viajan hasta la UI, que las etiqueta
+> "medido" o "estimación" según el caso.
 
 Nota: `ultimo_escaneo` vive en memoria del proceso Flask; si Flask se
 reinicia, `/api/dashboard` queda vacío (`sin_datos: true`) hasta el
@@ -260,7 +313,8 @@ recomendada es el cliente tRPC de TypeScript, no HTTP a mano.
 | `notifications` | `getUnread` | query (protegido) | — | No leídas |
 | `notifications` | `markAsRead` | mutation (protegido) | `{ id }` | Marca como leída |
 | `notifications` | `create` | mutation (protegido) | `{ title, message, type?, … }` | Notificación creada |
-| `alerts` | `getAlerts` / `getUnreadAlerts` | query (protegido) | — | Alertas WiFi (tabla `wifi_alerts`) |
+| `alerts` | `getAlerts` / `getUnreadAlerts` | query (protegido) | — | Notificaciones del usuario (tabla `notifications`) |
+| `alerts` | `getWifiAlerts` | query (protegido) | `{ limit? }` | Alertas WiFi guardadas por Flask (tabla `wifi_alerts`), con severidad real y timestamp |
 | `alerts` | `markAsRead` / `createAlert` | mutation (protegido) | `{ id }` / `{ … }` | Gestión de alertas |
 | `alerts` | `getAlertStats` | query (protegido) | — | Estadísticas de alertas |
 | `documents` | `getDocuments` / `getDocument` | query (protegido) | — / `{ id }` | Metadatos de archivos (S3) |
@@ -270,7 +324,7 @@ recomendada es el cliente tRPC de TypeScript, no HTTP a mano.
 | `audit` | `getLogs` / `getUserLogs` | query (protegido) | `{ limit?, offset? }` | Registros de auditoría |
 | `audit` | `logAction` | mutation (protegido) | `{ action, entityType, … }` | Escribe un log |
 | `export` | `generateWiFiReportPDF` | mutation (protegido) | `{ … }` | PDF del reporte WiFi |
-| `export` | `generateWiFiHistoryCSV` | mutation (protegido) | `{ … }` | CSV del histórico |
+| `export` | `generateWiFiHistoryCSV` | mutation (protegido) | `{ rango?: "24h" \| "7d" \| "30d", horas?: number }` | CSV del histórico real de Flask (`GET /api/dashboard?rango=…`); si MySQL no responde, exporta solo el último escaneo con una nota y `historico_completo: false`, sin inventar filas |
 | `export` | `generateAlertsReport` | mutation (protegido) | `{ … }` | Reporte de alertas |
 | `ai` | `getProviderStatus` / `listProviderConfigs` | query (protegido) | — | Proveedores IA configurados |
 | `ai` | `saveProviderConfig` / `activateProviderConfig` / `deleteProviderConfig` | mutation (admin) | `{ … }` | Configuración BYOK |
@@ -301,6 +355,42 @@ encabezado `X-ESP32-Key` tomado de `ESP32_API_KEY`. Si Flask está caído,
 los procedimientos devuelven `null`/`[]` y registran el error (ver
 hallazgo C-E3 de la auditoría de ingeniería: el manejo de errores
 todavía esconde el fallo y debe propagar `TRPCError`).
+
+#### Alertas WiFi → notificaciones (bloque C, 2026-12-08)
+
+Flask guarda cada alerta de un escaneo en `wifi_alerts`
+(`app.py: persist_scan`, con el dueño resuelto por `WIFI_OWNER_EMAIL` o
+el primer admin). Node no recibe los escaneos por push, así que la
+conversión a notificación ocurre cuando alguien lee el dashboard:
+`wifi.getAlerts` y `wifi.getDashboard` llaman a
+`syncWifiAlertNotifications` (`server/_core/wifiAlertSync.ts`), que lee
+las filas recientes de `wifi_alerts` del tenant y por cada alerta sin
+notificar crea una fila en `notifications` del usuario propietario y la
+emite por Socket.IO con `notifyUser` (evento `notification:new` a la
+sala `user:<id>`). La severidad se mapea tal cual: `critical` →
+notificación `error`, `warning` → `warning`. La sincronización nunca
+rompe la lectura que la dispara: si falla, se registra y se ignora.
+
+**Dedupe:** una misma condición activa genera una sola notificación.
+La clave es `wifi:<tipo>:<canal>:<severidad>` (el canal se extrae de la
+descripción, porque `wifi_alerts` no tiene columna de canal) y no se
+crea otra mientras exista una notificación sin leer con esa clave, o
+una creada hace menos de 30 min. Si la condición desaparece y reaparece
+después de esa ventana, se notifica de nuevo. Las filas marcadas
+`resuelta` y las de hace más de 24 h no generan notificaciones.
+
+**Lectura de alertas guardadas:** `alerts.getWifiAlerts({ limit? })`
+devuelve las filas de `wifi_alerts` del usuario y su tenant, con su
+severidad real (`info` | `warning` | `critical`) y su `timestamp`.
+
+> **`anomalias_futuras` eliminado (bloque C, 2026-12-08):** el campo
+> siempre era `[]` en `app.py` (`_empty_dashboard` y
+> `_build_dashboard`) y ningún cliente lo usaba. No hay forma real de
+> predecir anomalías futuras con los datos del escaneo —la `prediccion`
+> que sí existe es solo una estimación del canal óptimo a partir de la
+> densidad observada—, así que se eliminó del payload de Flask, del
+> tipo `FlaskDashboardData` y de `wifi.getDashboard` en lugar de
+> alimentarlo con valores inventados.
 
 ### 2.4 Errores tRPC
 

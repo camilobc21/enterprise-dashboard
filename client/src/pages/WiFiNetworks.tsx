@@ -34,6 +34,28 @@ export default function WiFiNetworks() {
     }
   }, [dashboardQuery.data, searchTerm]);
 
+  // El firmware envía `channel` y `encryption` ("abierta", "WPA2-PSK"...);
+  // `canal`/`encriptacion` se aceptan solo como alias por compatibilidad.
+  // flaskClient ya normaliza ambos nombres, así que aquí se lee `channel`
+  // primero y se cae a `canal` si falta.
+  const getChannel = (net: any): number | undefined =>
+    typeof net.channel === "number" ? net.channel : typeof net.canal === "number" ? net.canal : undefined;
+
+  const getEncryption = (net: any): string | undefined =>
+    typeof net.encryption === "string"
+      ? net.encryption
+      : typeof net.encriptacion === "string"
+        ? net.encriptacion
+        : undefined;
+
+  // Abierta = sin cifrar. El firmware envía "abierta" (nunca "OPEN").
+  const isEncrypted = (net: any): boolean => {
+    const enc = getEncryption(net);
+    if (!enc) return false;
+    const value = enc.trim().toLowerCase();
+    return value !== "abierta" && value !== "open";
+  };
+
   const getSignalStrength = (rssi: number) => {
     if (rssi >= -50) return { label: "Excelente", color: "text-green-500", bg: "bg-green-50" };
     if (rssi >= -60) return { label: "Muy Bueno", color: "text-emerald-500", bg: "bg-emerald-50" };
@@ -42,7 +64,10 @@ export default function WiFiNetworks() {
     return { label: "Débil", color: "text-red-500", bg: "bg-red-50" };
   };
 
-  const getChannelType = (canal: number) => {
+  const getChannelType = (canal: number | undefined) => {
+    if (canal === undefined) {
+      return <Badge variant="outline">Sin dato</Badge>;
+    }
     if ([1, 6, 11].includes(canal)) {
       return <Badge className="bg-green-100 text-green-800">No Solapado</Badge>;
     }
@@ -90,6 +115,7 @@ export default function WiFiNetworks() {
             </CardHeader>
             <CardContent>
               <div className="text-2xl font-bold">{dashboardQuery.data ? dashboardQuery.data.redes.length : "—"}</div>
+              <p className="text-xs text-muted-foreground">Medido: redes vistas en el escaneo</p>
             </CardContent>
           </Card>
 
@@ -100,9 +126,10 @@ export default function WiFiNetworks() {
             <CardContent>
               <div className="text-2xl font-bold">
                 {dashboardQuery.data
-                  ? dashboardQuery.data.redes.filter((n: any) => n.encriptacion !== "OPEN").length
+                  ? dashboardQuery.data.redes.filter((n: any) => isEncrypted(n)).length
                   : "—"}
               </div>
+              <p className="text-xs text-muted-foreground">Medido: cifrado observado en el escaneo</p>
             </CardContent>
           </Card>
 
@@ -119,6 +146,7 @@ export default function WiFiNetworks() {
                     )} dBm`
                   : "—"}
               </div>
+              <p className="text-xs text-muted-foreground">Medido: RSSI observado por el ESP32</p>
             </CardContent>
           </Card>
         </div>
@@ -165,10 +193,13 @@ export default function WiFiNetworks() {
                   <TableBody>
                     {filteredNetworks.map((network: any, idx: number) => {
                       const signal = getSignalStrength(network.rssi);
+                      const canal = getChannel(network);
+                      const encryption = getEncryption(network);
+                      const encrypted = isEncrypted(network);
                       return (
                         <TableRow key={idx}>
                           <TableCell className="font-medium">{network.ssid || "Oculta"}</TableCell>
-                          <TableCell><Badge variant="outline">{network.canal}</Badge></TableCell>
+                          <TableCell><Badge variant="outline">{canal ?? "—"}</Badge></TableCell>
                           <TableCell><span className={signal.color}>{network.rssi} dBm</span></TableCell>
                           <TableCell>
                             <div className={`flex items-center gap-2 px-2 py-1 rounded ${signal.bg}`}>
@@ -178,13 +209,13 @@ export default function WiFiNetworks() {
                           </TableCell>
                           <TableCell>
                             <div className="flex items-center gap-1">
-                              {network.encriptacion !== "OPEN" && (
+                              {encrypted && (
                                 <Lock className="h-4 w-4 text-green-500" />
                               )}
-                              <span className="text-sm">{network.encriptacion || "N/A"}</span>
+                              <span className="text-sm">{encryption || "—"}</span>
                             </div>
                           </TableCell>
-                          <TableCell>{getChannelType(network.canal)}</TableCell>
+                          <TableCell>{getChannelType(canal)}</TableCell>
                         </TableRow>
                       );
                     })}
@@ -203,7 +234,7 @@ export default function WiFiNetworks() {
         <Card>
           <CardHeader>
             <CardTitle>Información de Canales</CardTitle>
-            <CardDescription>Canales WiFi 2.4 GHz con datos en tiempo real</CardDescription>
+            <CardDescription>Canales WiFi 2.4 GHz con datos del último escaneo. La saturación y la ocupación son estimaciones por fórmula a partir de la densidad de redes, no medidas del espectro.</CardDescription>
           </CardHeader>
           <CardContent>
             {dashboardQuery.isLoading ? (
@@ -234,8 +265,12 @@ export default function WiFiNetworks() {
                       <p className={`text-xs font-medium ${health.textColor}`}>{health.label}</p>
                       <p className="text-xs text-muted-foreground mt-1">{redes} redes</p>
                       <div className="mt-2 space-y-1 text-xs">
-                        <p className="text-muted-foreground">Sat: {Math.round((canalData.saturacion || 0) * 100)}%</p>
-                        <p className="text-muted-foreground">Ocup: {Math.round((canalData.ocupacion_espectral || 0) * 100)}%</p>
+                        {/* Saturación y ocupación ya vienen en 0–100 desde Flask.
+                            El canal medido en escucha promiscua trae valores
+                            reales ("medido"); los demás son estimaciones por
+                            fórmula a partir de la densidad de redes. */}
+                        <p className="text-muted-foreground">Sat: {Math.round(canalData.saturacion || 0)}% ({canalData.medido ? "medido" : "estimación"})</p>
+                        <p className="text-muted-foreground">Ocup: {Math.round(canalData.ocupacion_espectral || 0)}% ({canalData.medido ? "medido" : "estimación"})</p>
                       </div>
                       {isNonOverlapping && (
                         <Badge className="mt-2 bg-green-600 text-white text-xs">

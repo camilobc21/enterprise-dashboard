@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { protectedProcedure, router } from "../_core/trpc";
+import type { Server as SocketIOServer } from "socket.io";
 import {
   getAlerts,
   getChannels,
@@ -12,6 +13,7 @@ import {
   hasData,
   healthCheck as checkFlaskHealth,
 } from "../_core/flaskClient";
+import { syncWifiAlertNotifications } from "../_core/wifiAlertSync";
 
 /**
  * Mapeo de errores Flask → tRPC (C-E3).
@@ -62,6 +64,29 @@ async function withFlask<T>(label: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * Sincroniza las alertas WiFi guardadas con las notificaciones del
+ * usuario, sin romper jamás la lectura que la dispara (bloque C,
+ * 2026-12-08; ver server/_core/wifiAlertSync.ts). Node no recibe los
+ * escaneos por push: Flask persiste las alertas y Node las convierte en
+ * notificaciones la primera vez que alguien lee el dashboard. `io` viaja
+ * en `req` (server/_core/index.ts lo asigna en `(req as any).io`); sin
+ * él, la fila se crea igual y solo se omite la emisión en vivo.
+ */
+async function syncAlertsBestEffort(
+  ctx: { user: { id: number; tenantId: number }; req?: unknown },
+): Promise<void> {
+  try {
+    const req = ctx.req as { io?: SocketIOServer } | undefined;
+    await syncWifiAlertNotifications({
+      tenantId: ctx.user.tenantId,
+      io: req?.io,
+    });
+  } catch (error) {
+    console.error("[WiFi] Sincronización de alertas WiFi falló (se ignora):", error);
+  }
+}
+
 const TIME_RANGE_MS = {
   "24h": 24 * 60 * 60 * 1000,
   "7d": 7 * 24 * 60 * 60 * 1000,
@@ -109,9 +134,12 @@ export const wifiRouter = router({
         limit: z.number().default(50),
       }),
     )
-    .query(async ({ input }) =>
+    .query(async ({ ctx, input }) =>
       withFlask("alertas", async () => {
         const alerts = await getAlerts();
+        // Al leer las alertas de Flask, las guardadas en `wifi_alerts`
+        // se convierten en notificaciones del dueño (con dedupe).
+        await syncAlertsBestEffort(ctx);
         return alerts.slice(0, input.limit);
       }),
     ),
@@ -122,7 +150,7 @@ export const wifiRouter = router({
   ),
 
   // Obtener dashboard completo
-  getDashboard: protectedProcedure.query(async () =>
+  getDashboard: protectedProcedure.query(async ({ ctx }) =>
     withFlask("dashboard", async () => {
       const data = await getDashboardData();
 
@@ -137,9 +165,12 @@ export const wifiRouter = router({
           alertas: [],
           prediccion: null,
           historico: [],
-          anomalias_futuras: [],
         };
       }
+
+      // Las alertas guardadas en `wifi_alerts` se convierten en
+      // notificaciones del dueño (con dedupe).
+      await syncAlertsBestEffort(ctx);
 
       return {
         ok: true,
@@ -150,7 +181,6 @@ export const wifiRouter = router({
         alertas: data.alertas,
         prediccion: data.prediccion,
         historico: data.historico,
-        anomalias_futuras: data.anomalias_futuras,
       };
     }),
   ),
@@ -165,8 +195,10 @@ export const wifiRouter = router({
         saturacion_general: item.saturacion_general,
         ocupacion_espectral: item.ocupacion_espectral,
         perdida_paquetes: item.perdida_paquetes,
+        perdida_paquetes_origen: item.perdida_paquetes_origen,
         total_redes: item.total_redes,
         tendencia_ia: item.tendencia_ia,
+        mediciones: item.mediciones,
       }));
     }),
   ),

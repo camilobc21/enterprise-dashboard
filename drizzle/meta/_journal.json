@@ -71,6 +71,13 @@
       "when": 1796699056512,
       "tag": "0009_multitenant",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "5",
+      "when": 1796739809209,
+      "tag": "0010_measured_wifi",
+      "breakpoints": true
     }
   ]
 }
