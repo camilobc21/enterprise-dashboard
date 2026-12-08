@@ -34,7 +34,6 @@ function Router() {
       <Route path={"/wifi-networks"} component={WiFiNetworks} />
       <Route path={"/wifi-trends"} component={WiFiTrends} />
       <Route path={"/network-devices"} component={NetworkDevices} />
-      <Route path={"/crud"} component={CRUDManager} />
       <Route component={NotFound} />
     </Switch>
   );

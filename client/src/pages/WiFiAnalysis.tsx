@@ -91,10 +91,10 @@ export default function WiFiAnalysis() {
             <div>
               <h1 className="text-3xl font-bold tracking-tight flex items-center gap-2">
                 <Wifi className="h-8 w-8" />
-                Análisis WiFi IA Pro
+                Análisis WiFi
               </h1>
               <p className="text-muted-foreground mt-2">
-                Monitoreo de canales, interferencia espectral y predicciones de IA
+                Monitoreo de canales, interferencia espectral y estimaciones a partir de los escaneos
               </p>
             </div>
           </div>
@@ -110,7 +110,7 @@ export default function WiFiAnalysis() {
             <CardContent className="space-y-6">
               <div className="space-y-4">
                 <p className="text-sm text-gray-700 leading-relaxed">
-                  WiFi Analysis es una plataforma de monitoreo avanzado que utiliza inteligencia artificial para analizar el espectro WiFi, detectar anomalías y predecir los mejores canales para tu red.
+                  WiFi Analysis es una plataforma de monitoreo que analiza los escaneos del ESP32 para calcular la saturación y la ocupación del espectro WiFi, detectar anomalías y estimar el mejor canal para tu red. Las estimaciones son fórmulas aplicadas a los datos observados, no salidas de un modelo de inteligencia artificial.
                 </p>
 
                 <div className="bg-white rounded-lg p-4 space-y-3 border border-blue-100">
@@ -126,7 +126,7 @@ export default function WiFiAnalysis() {
                     </li>
                     <li className="flex items-start gap-2">
                       <span className="text-blue-500 font-bold mt-0.5">•</span>
-                      <span><strong>Predicción IA:</strong> Recomendaciones inteligentes del canal óptimo basadas en patrones históricos</span>
+                      <span><strong>Estimación de canal óptimo:</strong> recomendación del canal con menor interferencia, calculada a partir de los escaneos recientes (una fórmula, no un modelo de IA)</span>
                     </li>
                     <li className="flex items-start gap-2">
                       <span className="text-blue-500 font-bold mt-0.5">•</span>
@@ -145,7 +145,7 @@ export default function WiFiAnalysis() {
                   </li>
                   <li className="flex items-start gap-2">
                     <span className="text-amber-600 font-bold min-w-fit">2.</span>
-                    <span>Configura la URL del backend: <code className="bg-gray-100 px-2 py-1 rounded text-xs font-mono break-all">{window.location.origin}/api/trpc/wifi.submitData</code></span>
+                    <span>Configura el firmware con la URL del backend Flask, por ejemplo <code className="bg-gray-100 px-2 py-1 rounded text-xs font-mono break-all">http://192.168.1.100:5000/api/scan</code> (usa la IP de tu PC), y la misma clave <code className="bg-gray-100 px-2 py-1 rounded text-xs font-mono">ESP32_API_KEY</code> que Flask. El ESP32 envía cada escaneo con POST a <code className="bg-gray-100 px-2 py-1 rounded text-xs font-mono">/api/scan</code> con el encabezado <code className="bg-gray-100 px-2 py-1 rounded text-xs font-mono">X-ESP32-Key</code>.</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <span className="text-amber-600 font-bold min-w-fit">3.</span>
@@ -160,7 +160,7 @@ export default function WiFiAnalysis() {
 
               <div className="bg-green-50 rounded-lg p-4 border border-green-200">
                 <p className="text-sm text-green-900">
-                  <strong>💡 Tip:</strong> Una vez que el ESP32 envíe el primer escaneo, verás gráficos interactivos, análisis de canales, predicciones de IA y alertas de anomalías.
+                  <strong>💡 Tip:</strong> Una vez que el ESP32 envíe el primer escaneo, verás gráficos interactivos, análisis de canales, estimaciones y alertas de anomalías.
                 </p>
               </div>
             </CardContent>
@@ -219,10 +219,10 @@ export default function WiFiAnalysis() {
           <div>
             <h1 className="text-3xl font-bold tracking-tight flex items-center gap-2">
               <Wifi className="h-8 w-8" />
-              Análisis WiFi IA Pro
+              Análisis WiFi
             </h1>
             <p className="text-muted-foreground mt-2">
-              Monitoreo de canales, interferencia espectral y predicciones de IA
+              Monitoreo de canales, interferencia espectral y estimaciones a partir de los escaneos
             </p>
           </div>
           <div className="flex gap-2">
@@ -368,23 +368,23 @@ export default function WiFiAnalysis() {
           </Card>
         )}
 
-        {/* Predicción de IA */}
+        {/* Estimación de canal óptimo (fórmula sobre los escaneos, no un modelo de IA) */}
         {prediction && (
           <Card className="border-blue-200 bg-blue-50">
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <TrendingUp className="h-5 w-5" />
-                Predicción de IA
+                Estimación de canal óptimo
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <p className="text-sm text-muted-foreground">Canal Óptimo Predicho</p>
+                  <p className="text-sm text-muted-foreground">Canal óptimo estimado</p>
                   <p className="text-2xl font-bold">{prediction.canal_predicho}</p>
                 </div>
                 <div>
-                  <p className="text-sm text-muted-foreground">Confianza</p>
+                  <p className="text-sm text-muted-foreground">Confianza de la estimación</p>
                   <p className="text-2xl font-bold">{(prediction.confianza * 100).toFixed(0)}%</p>
                 </div>
               </div>

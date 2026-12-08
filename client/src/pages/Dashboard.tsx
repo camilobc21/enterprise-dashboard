@@ -7,25 +7,7 @@ import { trpc } from "@/lib/trpc";
 import { useSocketContext } from "@/contexts/SocketContext";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
-import { TrendingUp, Users, FileText, MessageSquare } from "lucide-react";
-
-const COLORS = ["#3b82f6", "#ef4444", "#10b981", "#f59e0b", "#8b5cf6"];
-
-const mockData = [
-  { name: "Ene", value: 400, users: 240 },
-  { name: "Feb", value: 300, users: 221 },
-  { name: "Mar", value: 200, users: 229 },
-  { name: "Abr", value: 278, users: 200 },
-  { name: "May", value: 189, users: 218 },
-  { name: "Jun", value: 239, users: 250 },
-];
-
-const mockPieData = [
-  { name: "Activos", value: 65 },
-  { name: "Pendientes", value: 25 },
-  { name: "Completados", value: 10 },
-];
+import { AlertCircle } from "lucide-react";
 
 export default function Dashboard() {
   const { user, loading, isAuthenticated } = useAuth();
@@ -67,6 +49,8 @@ export default function Dashboard() {
     );
   }
 
+  const metrics = metricsQuery.data ?? [];
+
   return (
     <DashboardLayout>
       <div className="space-y-8">
@@ -83,121 +67,58 @@ export default function Dashboard() {
           )}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium">Usuarios Activos</CardTitle>
-              <Users className="h-4 w-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold">1,234</div>
-              <p className="text-xs text-muted-foreground">+12% desde el mes pasado</p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium">Documentos</CardTitle>
-              <FileText className="h-4 w-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold">456</div>
-              <p className="text-xs text-muted-foreground">+8% desde la semana pasada</p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium">Conversaciones IA</CardTitle>
-              <MessageSquare className="h-4 w-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold">89</div>
-              <p className="text-xs text-muted-foreground">+5 hoy</p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium">Crecimiento</CardTitle>
-              <TrendingUp className="h-4 w-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold">+23%</div>
-              <p className="text-xs text-muted-foreground">Comparado al trimestre anterior</p>
-            </CardContent>
-          </Card>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <Card className="lg:col-span-2">
-            <CardHeader>
-              <CardTitle>Tendencia de Actividad</CardTitle>
-              <CardDescription>Últimos 6 meses</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <ResponsiveContainer width="100%" height={300}>
-                <LineChart data={mockData}>
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis dataKey="name" />
-                  <YAxis />
-                  <Tooltip />
-                  <Legend />
-                  <Line type="monotone" dataKey="value" stroke="#3b82f6" name="Eventos" />
-                  <Line type="monotone" dataKey="users" stroke="#10b981" name="Usuarios" />
-                </LineChart>
-              </ResponsiveContainer>
-            </CardContent>
-          </Card>
-
+        {/* Métricas del usuario: solo datos reales de dashboard.getMetrics.
+            Sin métricas registradas se muestra un estado vacío honesto,
+            nunca cifras inventadas ni gráficos con datos de ejemplo. */}
+        {metricsQuery.isError ? (
           <Card>
             <CardHeader>
-              <CardTitle>Estado de Tareas</CardTitle>
-              <CardDescription>Distribución actual</CardDescription>
+              <CardTitle className="flex items-center gap-2">
+                <AlertCircle className="h-5 w-5 text-red-500" />
+                No se pudieron cargar las métricas
+              </CardTitle>
+              <CardDescription>
+                Hubo un error al consultar tus métricas. Inténtalo de nuevo más tarde.
+              </CardDescription>
             </CardHeader>
-            <CardContent>
-              <ResponsiveContainer width="100%" height={300}>
-                <PieChart>
-                  <Pie
-                    data={mockPieData}
-                    cx="50%"
-                    cy="50%"
-                    labelLine={false}
-                    label={({ name, value }) => `${name}: ${value}%`}
-                    outerRadius={80}
-                    fill="#8884d8"
-                    dataKey="value"
-                  >
-                    {mockPieData.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                    ))}
-                  </Pie>
-                  <Tooltip />
-                </PieChart>
-              </ResponsiveContainer>
-            </CardContent>
           </Card>
-        </div>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Comparativa Mensual</CardTitle>
-            <CardDescription>Rendimiento por mes</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <ResponsiveContainer width="100%" height={300}>
-              <BarChart data={mockData}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="name" />
-                <YAxis />
-                <Tooltip />
-                <Legend />
-                <Bar dataKey="value" fill="#3b82f6" name="Eventos" />
-                <Bar dataKey="users" fill="#10b981" name="Usuarios" />
-              </BarChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
+        ) : metricsQuery.isLoading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Skeleton className="h-28 w-full" />
+            <Skeleton className="h-28 w-full" />
+            <Skeleton className="h-28 w-full" />
+            <Skeleton className="h-28 w-full" />
+          </div>
+        ) : metrics.length > 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            {metrics.map((metric) => (
+              <Card key={metric.id}>
+                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                  <CardTitle className="text-sm font-medium">
+                    {metric.label || metric.metricName}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="text-2xl font-bold">{metric.value ?? "—"}</div>
+                  {metric.description && (
+                    <p className="text-xs text-muted-foreground">{metric.description}</p>
+                  )}
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        ) : (
+          <Card>
+            <CardHeader>
+              <CardTitle>Sin datos todavía</CardTitle>
+              <CardDescription>
+                Aún no hay métricas registradas para tu cuenta. Cuando se registren
+                métricas aparecerán aquí; mientras tanto no se muestra ningún gráfico
+                ni cifra de ejemplo.
+              </CardDescription>
+            </CardHeader>
+          </Card>
+        )}
 
         {liveNotifications && liveNotifications.length > 0 && (
           <Card>
